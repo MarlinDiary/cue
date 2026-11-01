@@ -64,6 +64,10 @@ struct ReviewView: View {
     /// The words to remember each day, set from the ring (`DailyGoalSheet`).
     @AppStorage(Recall.goalKey) private var dailyGoal = Recall.defaultGoal
     @State private var settingGoal = false
+    /// The day's review done: confetti over the screen (`Celebration`) since when, once a day.
+    @State private var celebrating: Date?
+    @AppStorage("celebratedDay") private var celebratedDay = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Answers given, to tell when the swiping has paused.
     @State private var answers = 0
     /// The card in play, the one under it that comes next, and answered cards on their way off.
@@ -84,10 +88,11 @@ struct ReviewView: View {
     @State private var touches = 0
     @State private var opening = false
     /// By card: where it is, pulled or thrown aside; how far it has clicked on past the point where letting go
-    /// answers; and whether it shows its answer.
+    /// answers; whether it shows its answer; and whether its example, in place of its picture, and since when.
     @State private var offsets: [Int: CGSize] = [:]
     @State private var detents: [Int: CGFloat] = [:]
     @State private var revealed: Set<Int> = []
+    @State private var swaps: [Int: ExampleSwap] = [:]
     /// The one tap under the finger per card, as it is answered, and how hard: as hard as the throw.
     @State private var throwCount = 0
     @State private var throwStrength = 0.7
@@ -248,6 +253,7 @@ struct ReviewView: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .sheet(isPresented: $settingGoal) { DailyGoalSheet() }
+        .overlay { celebration }
         .onChange(of: dailyGoal) { measure() }
         // The word's page, zoomed out of the card and closed back into it: the page alone, to read.
         .fullScreenCover(item: $opened) { card in
@@ -299,8 +305,20 @@ struct ReviewView: View {
             states = words.compactMapValues(\.recall)
             measure()
             loaded = true
+            // The confetti's pictures drawn ahead, so the day's burst never waits for them.
+            Task.detached(priority: .utility) { _ = ConfettiPicture.sheets }
             #if DEBUG
             FrameLog.shared.start()
+            // `-celebrationLab YES`: the day's confetti, three times over, over review.
+            if UserDefaults.standard.bool(forKey: "celebrationLab") {
+                Task {
+                    for _ in 0..<3 {
+                        try? await Task.sleep(for: .seconds(1.2))
+                        celebrating = .now
+                        try? await Task.sleep(for: .seconds(Celebration.length))
+                    }
+                }
+            }
             // `-openReview YES -reviewWord <word>` starts review on that word.
             if let text = UserDefaults.standard.string(forKey: "reviewWord"),
                let word = pool.first(where: { $0.text == text }) {
@@ -338,7 +356,7 @@ struct ReviewView: View {
         let scale = lifted ? 1.03 : 1
         let detent = detents[card.serial] ?? 0
         // Moved, turned and scaled as a picture of itself only, out of layout's sight: a drag changes nothing on it.
-        return ReviewCard(word: word, revealed: revealed.contains(card.serial))
+        return ReviewCard(word: word, revealed: revealed.contains(card.serial), swap: swaps[card.serial])
             // What its word's page zooms out of, and closes back into, in the card's own shape and colour, as on the
             // wall: the colour of its opaque back, which the source keeps at rest too (the wall's white made the card
             // whiter than the deck's).
@@ -393,6 +411,20 @@ struct ReviewView: View {
         .buttonStyle(.plain)
         .allowsHitTesting(handed == nil)
         .accessibilityHint(handed == nil ? "Sets the daily goal" : "")
+    }
+
+    /// Confetti over everything, the bars too.
+    @ViewBuilder
+    private var celebration: some View {
+        if let celebrating {
+            Celebration(start: celebrating)
+                .ignoresSafeArea()
+                .task(id: celebrating) {
+                    // Over once its last piece has gone, however late working out the fall let it begin.
+                    try? await Task.sleep(for: .seconds(celebrating.timeIntervalSinceNow + Celebration.length + 1))
+                    if !Task.isCancelled { self.celebrating = nil }
+                }
+        }
     }
 
     /// The card in play's menu, at the top right, where the wall has its More: leaving the word out of review. (Its
@@ -467,15 +499,18 @@ struct ReviewView: View {
         }
     }
 
-    /// Shows the card's answer, or asks again; the English is read as the answer shows.
+    /// Shows the card's answer, the English read as it shows; tapped again, its example in place of its picture, and
+    /// the picture again (user, 2026-11-01: "再点击一下的时候呢，图片变成例句加中文…会更方便我去学习一些"). The second tap
+    /// used to ask again.
     private func reveal() {
         guard let top, let word = words[top.word] else { return }
-        let showing = !revealed.contains(top.serial)
-        // The words asked with move into their place on a spring with the faintest settle.
-        withAnimation(.spring(duration: 0.5, bounce: 0.12).speed(Self.pace)) {
-            if showing { revealed.insert(top.serial) } else { revealed.remove(top.serial) }
+        if !revealed.contains(top.serial) {
+            // The words asked with move into their place on a spring with the faintest settle.
+            withAnimation(.spring(duration: 0.5, bounce: 0.12).speed(Self.pace)) { _ = revealed.insert(top.serial) }
+            read(word)
+        } else if word.exampleLines != nil {
+            swaps[top.serial] = (swaps[top.serial] ?? ExampleSwap()).turned(at: .now)
         }
-        if showing { read(word) }
     }
 
     /// The card is answered and goes, whether its answer was seen or not. (A card not remembered before its answer was
@@ -497,7 +532,9 @@ struct ReviewView: View {
             unwritten.insert(word.id)
         }
         answers += 1
+        let before = progress
         measure()
+        if handed == nil, before < 1, progress >= 1 { celebrate() }
         writeWhenPaused()
         if !remembered { queue.forgot(word.id, among: pool.count) }
         #if DEBUG
@@ -537,6 +574,7 @@ struct ReviewView: View {
             offsets[card.serial] = nil
             detents[card.serial] = nil
             revealed.remove(card.serial)
+            swaps[card.serial] = nil
             dealUnder()
         }
     }
@@ -577,6 +615,7 @@ struct ReviewView: View {
             offsets[card.serial] = nil
             detents[card.serial] = nil
             revealed.remove(card.serial)
+            swaps[card.serial] = nil
             dealUnder()
             gone()
         }
@@ -594,6 +633,16 @@ struct ReviewView: View {
     private func dealUnder() {
         guard top != nil, under == nil else { return }
         under = queue.next(among: pool, states: states, at: .now)
+    }
+
+    /// The day's review done with this answer: confetti as the ring's line comes round into the check, once a day,
+    /// however often the ring goes back and closes again; none with Reduce Motion on.
+    private func celebrate() {
+        let day = Recall.dayStart(at: .now).timeIntervalSinceReferenceDate
+        guard celebratedDay != day, !reduceMotion else { return }
+        celebratedDay = day
+        // Its first pieces fall into view a quarter of a second after the burst; the fall is worked out meanwhile.
+        celebrating = Date.now.addingTimeInterval(0.35)
     }
 
     /// Today's review so far (`Recall.todayProgress`); a deck's, the share of its cards remembered today.
@@ -653,6 +702,8 @@ struct ReviewView: View {
 private struct ReviewCard: View {
     let word: Word
     var revealed: Bool
+    /// With its answer showing, whether its example stands where its picture does, and since when.
+    var swap: ExampleSwap?
 
     /// The inside of the card, and where in it the words the card asks with lie on the answer's side.
     @State private var area: CGSize = .zero
@@ -735,15 +786,9 @@ private struct ReviewCard: View {
             .foregroundStyle(grey)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 6 * s)
-            GeometryReader { proxy in
-                if let image = PictureCache.image(for: word) {
-                    Illustration(image: image, area: 10_700 * s * s, maxWidth: proxy.size.width,
-                                 maxHeight: proxy.size.height)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .padding(.top, 10 * s)
-            .modifier(ComesIn(revealed: revealed, delay: 0.28))
+            PictureOrExample(word: word, swap: swap, scale: s)
+                .padding(.top, 10 * s)
+                .modifier(ComesIn(revealed: revealed, delay: 0.28))
         }
     }
 
@@ -772,6 +817,193 @@ private struct ReviewCard: View {
             text(1).modifier(ComesIn(revealed: revealed, delay: delay))
         }
     }
+}
+
+/// When a card's example last came in place of its picture, or went.
+private struct ExampleSwap: Equatable {
+    var shown = false
+    var at = Date.distantPast
+
+    /// How far the letters are into gathering into the picture at `now`, on `Gather`'s timing: none with the example
+    /// standing, all the way with the picture whole.
+    func gone(at now: Date) -> TimeInterval {
+        let time = min(max(now.timeIntervalSince(at), 0), PictureOrExample.duration)
+        return (shown ? PictureOrExample.duration - time : time) * PictureOrExample.speed
+    }
+
+    /// The other way, from wherever this one has got to: tapped again on the way, the letters turn back where they are.
+    func turned(at now: Date) -> ExampleSwap {
+        let time = gone(at: now) / PictureOrExample.speed
+        return shown ? ExampleSwap(shown: false, at: now.addingTimeInterval(-time))
+            : ExampleSwap(shown: true, at: now.addingTimeInterval(time - PictureOrExample.duration))
+    }
+}
+
+/// A review card's picture, and its example in its place once tapped for (user, 2026-11-01: "再点击一下的时候呢，图片变成
+/// 例句加中文"): the picture comes apart into the example's letters, which fly out of it to their places, and tapped
+/// again they gather back into it, as a new word's picture forms out of its description (`WordPicture`): the same
+/// motion, run backwards and forwards (user, the same day: "能不能复用…那个从文字到图片的动画呢？").
+private struct PictureOrExample: View {
+    let word: Word
+    var swap: ExampleSwap?
+    /// The card's scale: 1 on the wall.
+    var scale: CGFloat
+
+    /// Twice as fast as a new picture forms (1.3 s, until the last of its words has gone), which is waited for; this is
+    /// tapped for (user, 2026-11-01: "我们这里速度得快点吧").
+    static let speed = 2.0
+    static let duration: TimeInterval = 1.3 / speed
+    /// The sizes the example may be set at, on a card: the largest it fits at.
+    private static let sizes: [CGFloat] = [16, 14, 12, 10]
+    private static let space = "room"
+
+    /// The picture's subject, which the letters fly out of and back into.
+    @State private var trace: Silhouette.Trace?
+    /// How tall the example stands at each size, and where each of its texts lies in the room.
+    @State private var heights: [CGFloat: CGFloat] = [:]
+    @State private var frames: [Int: CGRect] = [:]
+    /// Counted up once a change is over, for the timeline to stop.
+    @State private var settled = 0
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let s = scale
+        let swap = swap ?? ExampleSwap()
+        let lines = word.exampleLines
+        let _ = settled
+        GeometryReader { proxy in
+            let room = proxy.size
+            let image = PictureCache.image(for: word)
+            let area = 10_700 * s * s
+            let pictureSize = image.map {
+                Illustration.displaySize(aspect: $0.size.width / max($0.size.height, 1), area: area,
+                                         maxWidth: room.width, maxHeight: room.height)
+            } ?? .zero
+            let pictureRect = CGRect(x: (room.width - pictureSize.width) / 2, y: (room.height - pictureSize.height) / 2,
+                                     width: pictureSize.width, height: pictureSize.height)
+            let size = Self.sizes.first { (heights[$0] ?? .infinity) <= room.height } ?? Self.sizes.last ?? 10
+            let fits = (heights[size] ?? .infinity) <= room.height
+            // Read here, not in the timeline, which doesn't see changes made to them after it has started.
+            let trace = trace, frames = frames
+            TimelineView(.animation(paused: Date.now.timeIntervalSince(swap.at) > Self.duration)) { context in
+                let gone = swap.gone(at: context.date)
+                // Whatever of the example is left once the letters have landed goes, as a new picture's words do.
+                let went = Easing.smooth((gone - 0.9) / 0.4)
+                ZStack {
+                    if let image, gone > 0 {
+                        FormingPicture(image: image, area: area, maxWidth: room.width, maxHeight: room.height,
+                                       trace: trace, gone: gone, softness: min(s, 1.6))
+                    }
+                    if let lines {
+                        example(lines, size: size * s, flight: Flight(gone: gone, trace: trace, picture: pictureRect,
+                                                                       frames: frames))
+                            .minimumScaleFactor(fits ? 1 : 0.6)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                            .opacity(1 - went)
+                            .accessibilityHidden(!swap.shown)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .coordinateSpace(.named(Self.space))
+            }
+        }
+        .background {
+            // The example at each size, unseen, measured at the room's width.
+            if let lines {
+                ZStack {
+                    ForEach(Self.sizes, id: \.self) { size in
+                        example(lines, size: size * s, flight: nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[size] = $0 }
+                    }
+                }
+                .hidden()
+            }
+        }
+        .task(id: word.imageData?.count) {
+            guard let data = word.imageData else { return }
+            trace = await Task.detached(priority: .utility) { Silhouette.trace(data) }.value
+        }
+        .task(id: swap.at) {
+            let left = swap.at.timeIntervalSinceNow + Self.duration
+            guard left > 0 else { return }
+            try? await Task.sleep(for: .seconds(left + 0.05))
+            settled += 1
+        }
+    }
+
+    /// Where the letters are on their way between the example and the picture.
+    private struct Flight {
+        var gone: TimeInterval
+        var trace: Silhouette.Trace?
+        /// The picture's place in the room, and each text's.
+        var picture: CGRect
+        var frames: [Int: CGRect]
+    }
+
+    /// The example as the word's page sets it: the English in italics, the word in bold, its Chinese under it; a
+    /// sentence's line after a dash, as dialogue is set. Its letters on their `flight`, if any; without one, it is only
+    /// measured.
+    private func example(_ lines: [WordEntry.Line], size: CGFloat, flight: Flight?) -> some View {
+        VStack(alignment: .leading, spacing: size * 0.875) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                HStack(alignment: .firstTextBaseline, spacing: size / 2) {
+                    if word.isSentence {
+                        Text("—").foregroundStyle(.tertiary)
+                    }
+                    VStack(alignment: .leading, spacing: size * 0.375) {
+                        flying(Text(emphasizing(word.text, in: line.english)), ink: .label, key: 2 * index,
+                               flight: flight)
+                        if !line.chinese.isEmpty {
+                            flying(Text(line.chinese).font(.system(size: size * 0.8125)), ink: .secondaryLabel,
+                                   key: 2 * index + 1, flight: flight)
+                        }
+                    }
+                }
+            }
+        }
+        .font(.system(size: size, design: .serif).italic())
+    }
+
+    /// A text of the example, in `ink`, its letters drawn on their flight to or from the picture: each flies between
+    /// its place and a point of the picture's subject, in the picture's colour there as it nears it (`WordsRenderer`).
+    @ViewBuilder
+    private func flying(_ text: Text, ink color: UIColor, key: Int, flight: Flight?) -> some View {
+        // Opaque, its own lightness given to the renderer, which mixes the picture's colours from it.
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        let _ = color.resolvedColor(with: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light))
+            .getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let ink = SIMD3(Float(red), Float(green), Float(blue))
+        let styled = text.foregroundStyle(Color(.sRGB, red: red, green: green, blue: blue))
+        if let flight {
+            let frame = flight.frames[key] ?? .zero
+            styled
+                .textRenderer(WordsRenderer(shown: .infinity, words: [], gone: flight.gone, trace: flight.trace,
+                                            pictureRect: flight.picture.offsetBy(dx: -frame.minX, dy: -frame.minY),
+                                            ink: ink, plain: true, baseOpacity: alpha))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frames[key] = $0 }
+        } else {
+            styled.opacity(alpha)
+        }
+    }
+}
+
+private extension Word {
+    /// What its review card shows in place of its picture: the first example its page gives, with the example's
+    /// Chinese, as the widget shows it; for a sentence, which has none, the line said with it in its exchange, the
+    /// sentence's own being on the card already, in large. Nil without one.
+    var exampleLines: [WordEntry.Line]? {
+        guard let entry else { return nil }
+        if isSentence {
+            let others = (entry.exchange ?? []).filter { EntryStyle.key($0.english) != EntryStyle.key(text) }
+            return others.isEmpty ? nil : others
+        }
+        let sense = entry.parts.lazy.flatMap(\.senses).first { !($0.example ?? "").isEmpty }
+        return sense.map { [WordEntry.Line(english: $0.example ?? "", chinese: $0.exampleChinese ?? "")] }
+    }
+
+    /// Whether it is a sentence, which an exchange stands for its senses in: a word's entry may have an empty one.
+    var isSentence: Bool { !(entry?.exchange ?? []).isEmpty }
 }
 
 /// A piece of a review card that comes in with the answer, out of a slight blur, `delay` after it shows, and goes at

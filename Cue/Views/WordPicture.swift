@@ -69,35 +69,12 @@ struct WordPicture: View {
             let shown = schedule?.shown(2, at: now) ?? started.map { now.timeIntervalSince($0) }
                 ?? now.timeIntervalSince(.distantPast)
             let gone: TimeInterval = finished.map { now.timeIntervalSince($0) } ?? (picture != nil ? 1000 : -1)
-            // The picture forms where the letters land (`WordsRenderer` flies them, on `Gather`'s timing): it is
-            // revealed in a soft patch at each landing point, whole once the last has landed, and sharp by then.
-            let went = Easing.smooth((gone - 0.9) / 0.4), sharp = Easing.smooth(gone / 1.2)
-            let whole = Easing.smooth((gone - Gather.start - Gather.stagger - Gather.flight + 0.1) / 0.3)
+            // The picture forms where the letters land (`WordsRenderer` flies them, on `Gather`'s timing).
+            let went = Easing.smooth((gone - 0.9) / 0.4)
             ZStack {
                 if let picture, gone > 0 {
-                    Illustration(image: picture, area: area, maxWidth: maxWidth, maxHeight: maxHeight)
-                        .scaleEffect(0.98 + 0.02 * sharp)
-                        .blur(radius: 3 * k * (1 - sharp))
-                        .mask {
-                            Canvas { canvas, size in
-                                guard let trace else {
-                                    return canvas.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black))
-                                }
-                                let n = trace.interior.count
-                                let frame = CGRect(x: (size.width - pictureSize.width) / 2, y: 0,
-                                                   width: pictureSize.width, height: pictureSize.height)
-                                let radius = 1.7 * (frame.width * frame.height * trace.coverage / CGFloat(max(n, 1))).squareRoot()
-                                for (j, u) in trace.interior.enumerated() {
-                                    let r = radius * Gather.patch(gone, fraction: Double(j) / Double(max(n - 1, 1)))
-                                    guard r > 0 else { continue }
-                                    let c = CGPoint(x: frame.minX + u.x * frame.width, y: frame.minY + u.y * frame.height)
-                                    canvas.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
-                                                with: .color(.black))
-                                }
-                                canvas.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(whole)))
-                            }
-                            .blur(radius: 3 * k)
-                        }
+                    FormingPicture(image: picture, area: area, maxWidth: maxWidth, maxHeight: maxHeight, trace: trace,
+                                   gone: gone, softness: k)
                 }
                 if let idea, went < 1 {
                     // The words are only here while their picture is on its way, so they always show the wait.
@@ -117,6 +94,50 @@ struct WordPicture: View {
             .coordinateSpace(.named("room"))
             .onGeometryChange(for: CGSize.self) { $0.size } action: { roomSize = $0 }
         }
+    }
+}
+
+/// A picture forming where the letters of its words land as they gather into it (`Gather`), `gone` seconds after they
+/// set off: revealed in a soft patch at each landing point, whole once the last has landed, and sharp by then. Run
+/// with `gone` going back, it comes apart the same way, as review's cards turn it into their example.
+struct FormingPicture: View {
+    let image: UIImage
+    var area: CGFloat
+    var maxWidth: CGFloat
+    var maxHeight: CGFloat
+    /// Its subject, where the letters land; without it the picture is simply there.
+    var trace: Silhouette.Trace?
+    var gone: TimeInterval
+    /// How soft its edges and blur are: 1 on a card.
+    var softness: CGFloat
+
+    var body: some View {
+        let size = Illustration.displaySize(aspect: image.size.width / max(image.size.height, 1), area: area,
+                                            maxWidth: maxWidth, maxHeight: maxHeight)
+        let sharp = Easing.smooth(gone / 1.2)
+        let whole = Easing.smooth((gone - Gather.start - Gather.stagger - Gather.flight + 0.1) / 0.3)
+        Illustration(image: image, area: area, maxWidth: maxWidth, maxHeight: maxHeight)
+            .scaleEffect(0.98 + 0.02 * sharp)
+            .blur(radius: 3 * softness * (1 - sharp))
+            .mask {
+                Canvas { canvas, canvasSize in
+                    guard let trace else {
+                        return canvas.fill(Path(CGRect(origin: .zero, size: canvasSize)), with: .color(.black))
+                    }
+                    let n = trace.interior.count
+                    let frame = CGRect(x: (canvasSize.width - size.width) / 2, y: 0, width: size.width, height: size.height)
+                    let radius = 1.7 * (frame.width * frame.height * trace.coverage / CGFloat(max(n, 1))).squareRoot()
+                    for (j, u) in trace.interior.enumerated() {
+                        let r = radius * Gather.patch(gone, fraction: Double(j) / Double(max(n - 1, 1)))
+                        guard r > 0 else { continue }
+                        let c = CGPoint(x: frame.minX + u.x * frame.width, y: frame.minY + u.y * frame.height)
+                        canvas.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
+                                    with: .color(.black))
+                    }
+                    canvas.fill(Path(CGRect(origin: .zero, size: canvasSize)), with: .color(.black.opacity(whole)))
+                }
+                .blur(radius: 3 * softness)
+            }
     }
 }
 
