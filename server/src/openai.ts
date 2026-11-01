@@ -12,6 +12,7 @@ export const MODELS = {
   split: 'gpt-6-luna',
   picture: 'gpt-image-2.5-sunburst',
   speech: 'gpt-4o-mini-tts',
+  transcribe: 'gpt-transcribe',
 } as const;
 export const VOICE = 'marin';
 
@@ -59,6 +60,14 @@ export function speechCost(text: string): number {
   return Math.ceil((text.length / 15) * 250 + (text.length / 4) * 0.6);
 }
 
+/**
+ * What writing out `seconds` of speech cost us, in micro-dollars: gpt-transcribe is billed by the minute of audio,
+ * $0.0045 (November 2026 list price).
+ */
+export function transcribeCost(seconds: number): number {
+  return Math.ceil(seconds * 75);
+}
+
 /** Asks OpenAI (or, in local development, `mock`) at `path` under /v1. */
 export function openai(env: Env, path: string, body: unknown): Promise<Response> {
   if (env.MOCK_OPENAI === '1') return mock(path, body);
@@ -66,5 +75,15 @@ export function openai(env: Env, path: string, body: unknown): Promise<Response>
     method: 'POST',
     headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+  });
+}
+
+/** The same, for what is sent as a form, as audio to be written out is. */
+export function openaiForm(env: Env, path: string, form: FormData): Promise<Response> {
+  if (env.MOCK_OPENAI === '1') return mock(path, Object.fromEntries([...form.entries()].filter(([, v]) => typeof v === 'string')));
+  return fetch(`https://api.openai.com/v1/${path}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` },
+    body: form,
   });
 }

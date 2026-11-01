@@ -71,9 +71,20 @@ final class Chats {
     /// as the app runs.
     var drafts: [String: String] = [:]
 
-    /// How many of the latest messages go with each question: a long conversation's oldest stay on screen but no
-    /// longer cost anything.
-    private static let remembered = 60
+    /// How many of the latest messages go with each question, at most: a long conversation's oldest stay on screen but
+    /// no longer cost anything. They are let go twenty at a time rather than one by one, so that what goes up begins the
+    /// same way for ten questions on end, and OpenAI's prompt cache keeps serving that beginning at a tenth of the price:
+    /// let go one by one, it changed with every question once there were sixty, and the whole conversation was paid for
+    /// in full each time (user, 2026-11-01: "把那个缓存优化做了").
+    private static let remembered = 80
+    private static let letGoAtOnce = 20
+
+    /// How many of a conversation's first messages no longer go with a question, when it has `count` with the question:
+    /// none until there are more than `remembered`, then twenty more each time there are.
+    static func forgotten(of count: Int) -> Int {
+        guard count > remembered else { return 0 }
+        return (count - remembered + letGoAtOnce - 1) / letGoAtOnce * letGoAtOnce
+    }
 
     func messages(in key: String) -> [Chat.Message] { loaded[key]?.messages ?? [] }
 
@@ -119,7 +130,7 @@ final class Chats {
         guard !answering.contains(key), var chat = loaded[key] else { return nil }
         let question = Chat.Message(role: .user, text: text)
         chat.messages.append(question)
-        let history = Array(chat.messages.suffix(Self.remembered))
+        let history = Array(chat.messages.dropFirst(Self.forgotten(of: chat.messages.count)))
         let answer = Chat.Message(role: .assistant, text: "")
         chat.messages.append(answer)
         loaded[key] = chat

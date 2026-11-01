@@ -6,8 +6,45 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		1C0000000000000000000013 /* CueWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 1C0000000000000000000011 /* CueWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		1C0000000000000000000015 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1C0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1C0000000000000000000016;
+			remoteInfo = CueWidgets;
+		};
+		1C0000000000000000000024 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1C0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1C0000000000000000000006;
+			remoteInfo = Cue;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		1C0000000000000000000014 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				1C0000000000000000000013 /* CueWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		1C0000000000000000000004 /* Cue.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Cue.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1C0000000000000000000011 /* CueWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CueWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		1C000000000000000000001E /* CueTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CueTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -16,10 +53,39 @@
 			path = Cue;
 			sourceTree = "<group>";
 		};
+		1C0000000000000000000010 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		1C0000000000000000000012 /* CueWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = CueWidgets;
+			sourceTree = "<group>";
+		};
+		1C000000000000000000001F /* CueTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = CueTests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		1C0000000000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1C0000000000000000000019 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1C0000000000000000000022 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -33,6 +99,9 @@
 			isa = PBXGroup;
 			children = (
 				1C0000000000000000000005 /* Cue */,
+				1C0000000000000000000012 /* CueWidgets */,
+				1C000000000000000000001F /* CueTests */,
+				1C0000000000000000000010 /* Shared */,
 				1C0000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,6 +110,8 @@
 			isa = PBXGroup;
 			children = (
 				1C0000000000000000000004 /* Cue.app */,
+				1C0000000000000000000011 /* CueWidgets.appex */,
+				1C000000000000000000001E /* CueTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -55,18 +126,63 @@
 				1C0000000000000000000007 /* Sources */,
 				1C0000000000000000000008 /* Frameworks */,
 				1C0000000000000000000009 /* Resources */,
+				1C0000000000000000000014 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				1C0000000000000000000017 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				1C0000000000000000000005 /* Cue */,
+				1C0000000000000000000010 /* Shared */,
+			);
+			name = Cue;
+			productName = Cue;
+			productReference = 1C0000000000000000000004 /* Cue.app */;
+			productType = "com.apple.product-type.application";
+		};
+		1C0000000000000000000016 /* CueWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1C000000000000000000001B /* Build configuration list for PBXNativeTarget "CueWidgets" */;
+			buildPhases = (
+				1C0000000000000000000018 /* Sources */,
+				1C0000000000000000000019 /* Frameworks */,
+				1C000000000000000000001A /* Resources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				1C0000000000000000000005 /* Cue */,
+				1C0000000000000000000012 /* CueWidgets */,
+				1C0000000000000000000010 /* Shared */,
 			);
-			name = Cue;
-			productName = Cue;
-			productReference = 1C0000000000000000000004 /* Cue.app */;
-			productType = "com.apple.product-type.application";
+			name = CueWidgets;
+			productName = CueWidgets;
+			productReference = 1C0000000000000000000011 /* CueWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		1C0000000000000000000020 /* CueTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1C0000000000000000000026 /* Build configuration list for PBXNativeTarget "CueTests" */;
+			buildPhases = (
+				1C0000000000000000000021 /* Sources */,
+				1C0000000000000000000022 /* Frameworks */,
+				1C0000000000000000000023 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				1C0000000000000000000025 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				1C000000000000000000001F /* CueTests */,
+			);
+			name = CueTests;
+			productName = CueTests;
+			productReference = 1C000000000000000000001E /* CueTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
 		};
 /* End PBXNativeTarget section */
 
@@ -80,6 +196,13 @@
 				TargetAttributes = {
 					1C0000000000000000000006 = {
 						CreatedOnToolsVersion = 27.0;
+					};
+					1C0000000000000000000016 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					1C0000000000000000000020 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = 1C0000000000000000000006;
 					};
 				};
 			};
@@ -98,12 +221,28 @@
 			projectRoot = "";
 			targets = (
 				1C0000000000000000000006 /* Cue */,
+				1C0000000000000000000016 /* CueWidgets */,
+				1C0000000000000000000020 /* CueTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		1C0000000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1C000000000000000000001A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1C0000000000000000000023 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -120,7 +259,34 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		1C0000000000000000000018 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1C0000000000000000000021 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		1C0000000000000000000017 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1C0000000000000000000016 /* CueWidgets */;
+			targetProxy = 1C0000000000000000000015 /* PBXContainerItemProxy */;
+		};
+		1C0000000000000000000025 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1C0000000000000000000006 /* Cue */;
+			targetProxy = 1C0000000000000000000024 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		1C000000000000000000000C /* Debug */ = {
@@ -131,6 +297,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -144,6 +311,7 @@
 				);
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 1.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
@@ -160,6 +328,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -167,6 +336,7 @@
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 1.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -182,7 +352,6 @@
 				CODE_SIGN_ENTITLEMENTS = Cue.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 33G9D6C5H4;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -197,7 +366,6 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.chenye.cue;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -221,7 +389,6 @@
 				CODE_SIGN_ENTITLEMENTS = Cue.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 33G9D6C5H4;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -236,7 +403,6 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.chenye.cue;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -249,6 +415,96 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		1C000000000000000000001C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = CueWidgets.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 33G9D6C5H4;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CueWidgetsInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Cue;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.chenye.cue.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		1C000000000000000000001D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = CueWidgets.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 33G9D6C5H4;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CueWidgetsInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Cue;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.chenye.cue.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		1C0000000000000000000027 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 33G9D6C5H4;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.chenye.cue.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Cue.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Cue";
+			};
+			name = Debug;
+		};
+		1C0000000000000000000028 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 33G9D6C5H4;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.chenye.cue.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Cue.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Cue";
 			};
 			name = Release;
 		};
@@ -269,6 +525,24 @@
 			buildConfigurations = (
 				1C000000000000000000000E /* Debug */,
 				1C000000000000000000000F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1C000000000000000000001B /* Build configuration list for PBXNativeTarget "CueWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1C000000000000000000001C /* Debug */,
+				1C000000000000000000001D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1C0000000000000000000026 /* Build configuration list for PBXNativeTarget "CueTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1C0000000000000000000027 /* Debug */,
+				1C0000000000000000000028 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

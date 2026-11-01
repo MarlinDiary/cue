@@ -3,7 +3,7 @@ import { SignatureError, verifySigned } from './apple';
 import { base64ToBytes, type Env, HttpError, json, sha256Hex } from './env';
 import { counted, forIdea, keepPicture, lookup, remember } from './library';
 import { credit, LIBRARY_HIT, POINT, points, reserve, settle } from './ledger';
-import { imageCost, MODELS, openai, REFUSED_PICTURE_COST, speechCost, textCost, VOICE } from './openai';
+import { imageCost, MODELS, openai, openaiForm, REFUSED_PICTURE_COST, speechCost, textCost, transcribeCost, VOICE } from './openai';
 import { prompts } from './prompts';
 import { eventStream, relay } from './sse';
 
@@ -14,6 +14,22 @@ export const PRODUCTS: Record<string, number> = {
   'com.chenye.cue.points.120': 120,
   'com.chenye.cue.points.240': 240,
 };
+
+/**
+ * The most points an account gets for nothing: given to an install TestFlight made (`testFlightPoints`), or from
+ * purchases that cost nothing, TestFlight's (Apple's sandbox) and StoreKit testing's in Xcode. Each point is OpenAI cost
+ * paid for real, so a public TestFlight link gives each tester 50 (user, 2026-11-01: "每人 50 点", the link held to 100
+ * testers). App Store purchases give what they say.
+ */
+export const TEST_POINTS = 50;
+
+/** What is left of an account's test points: purchases that cost nothing have given the rest, less any refunded. The
+ * app tells it only in TestFlight. */
+async function testPoints(env: Env, account: string): Promise<{ limit: number; left: number }> {
+  const row = await env.DB.prepare(`SELECT coalesce(sum(points), 0) AS given FROM purchases
+    WHERE account = ?1 AND environment != 'Production' AND revoked = 0`).bind(account).first<{ given: number }>();
+  return { limit: TEST_POINTS, left: Math.max(TEST_POINTS - (row?.given ?? 0), 0) };
+}
 
 /** What a new word holds until it is paid for, and what the account must have to start one: enough for its picture
  * too, so a word isn't left without one. */
@@ -27,6 +43,8 @@ const DECIDE_HOLD = 2_000;
 const OFFER_HOLD = 2_000;
 const NOTE_HOLD = 2_000;
 const SPLIT_HOLD = 2_000;
+/** A minute of speech being written out: the longest the app records. */
+const TRANSCRIBE_HOLD = 4_500;
 
 const insufficient = () => new HttpError(402, 'insufficient_points', 'Not enough points left.');
 
@@ -47,7 +65,8 @@ function upstreamError(status: number, body: string, balance: number): Response 
 }
 
 export async function account(env: Env, account: Account): Promise<Response> {
-  return json({ points: points(account.balance) }, 200, pointsHeader(account.balance));
+  return json({ points: points(account.balance), testPoints: await testPoints(env, account.id) }, 200,
+    pointsHeader(account.balance));
 }
 
 /**
@@ -254,6 +273,35 @@ export async function speech(request: Request, env: Env, account: Account): Prom
   return new Response(audio, { headers: { 'Content-Type': 'audio/mpeg', ...pointsHeader(balance) } });
 }
 
+/**
+ * What was said, written out: the app sends its recording (AAC, at most a minute), and the answer is OpenAI's, which
+ * the app reads as it reads its own key's. Charged by the length of the speech, which OpenAI tells, or else the app.
+ */
+export async function transcribe(request: Request, env: Env, account: Account): Promise<Response> {
+  const body: any = await request.json();
+  const audio = base64ToBytes(text(body.audio, 'audio', 2_000_000));
+  const told = Math.min(Math.max(Number(body.seconds) || 0, 0), 120);
+  if (!(await reserve(env, account.id, TRANSCRIBE_HOLD))) throw insufficient();
+  const form = new FormData();
+  form.append('model', MODELS.transcribe);
+  form.append('file', new Blob([audio], { type: 'audio/mp4' }), 'speech.m4a');
+  form.append('prompt', prompts.transcribePrompt);
+  form.append('languages[]', 'zh');
+  form.append('languages[]', 'en');
+  const upstream = await openaiForm(env, 'audio/transcriptions', form);
+  const reply = await upstream.text();
+  let seconds = told;
+  try {
+    const usage = JSON.parse(reply)?.usage;
+    if (usage?.type === 'duration' && Number(usage.seconds) > 0) seconds = Number(usage.seconds);
+  } catch {
+    // Not JSON: passed on as it came, uncharged.
+  }
+  const cost = upstream.ok ? transcribeCost(seconds) : 0;
+  const balance = await settle(env, account.id, TRANSCRIBE_HOLD, cost, 'transcribe', cost);
+  return upstreamError(upstream.status, reply, balance);
+}
+
 /** Whether what is being typed is a card the wall already has, answered as OpenAI's Decisions API answers. */
 export async function decide(request: Request, env: Env, account: Account): Promise<Response> {
   const body: any = await request.json();
@@ -391,7 +439,11 @@ export async function split(request: Request, env: Env, account: Account): Promi
   return upstreamError(upstream.status, reply, balance);
 }
 
-/** A purchase made in the app, credited once: the app sends the transaction the App Store signed. */
+/**
+ * A purchase made in the app, credited once: the app sends the transaction the App Store signed. One that cost nothing
+ * (TestFlight's, Xcode's) gives no more than the account's test points left. `credited` is what the purchase gave,
+ * which the app tells when it is less than the pack.
+ */
 export async function purchase(request: Request, env: Env, account: Account): Promise<Response> {
   const body: any = await request.json();
   let transaction: any;
@@ -403,21 +455,66 @@ export async function purchase(request: Request, env: Env, account: Account): Pr
     if (error instanceof SignatureError) throw new HttpError(400, 'bad_transaction', error.message);
     throw error;
   }
-  const count = PRODUCTS[transaction.productId];
-  if (transaction.bundleId !== env.BUNDLE_ID || !count) throw new HttpError(400, 'bad_transaction', 'Unknown product.');
+  const pack = PRODUCTS[transaction.productId];
+  if (transaction.bundleId !== env.BUNDLE_ID || !pack) throw new HttpError(400, 'bad_transaction', 'Unknown product.');
   if (String(transaction.appAccountToken ?? '').toLowerCase() !== account.id) {
     throw new HttpError(400, 'bad_transaction', 'The purchase was made for another account.');
   }
   if (transaction.revocationDate) throw new HttpError(400, 'bad_transaction', 'The purchase was refunded.');
+  const id = String(transaction.transactionId);
+  const { credited, balance } = await record(env, account, id, transaction.productId, pack,
+    String(transaction.environment), 'purchase');
+  return json({ points: points(balance), credited, testPoints: await testPoints(env, account.id) }, 200,
+    pointsHeader(balance));
+}
+
+/**
+ * TestFlight's points, with nothing to buy (user, 2026-11-01: "能不能发一个…不带付费的？…以后再弄"): the app sends the
+ * record of its install the App Store signed, and an install TestFlight made gets the account its test points, once per
+ * App Store account, so each tester has them once however many accounts they make.
+ */
+export async function testFlightPoints(request: Request, env: Env, account: Account): Promise<Response> {
+  const body: any = await request.json();
+  let install: any;
+  try {
+    install = await verifySigned(text(body.appTransaction, 'appTransaction', 20_000), {
+      allowXcode: env.ALLOW_XCODE_TRANSACTIONS === '1',
+    });
+  } catch (error) {
+    if (error instanceof SignatureError) throw new HttpError(400, 'bad_install', error.message);
+    throw error;
+  }
+  if (install.bundleId !== env.BUNDLE_ID || !install.appTransactionId) {
+    throw new HttpError(400, 'bad_install', 'Not this app’s install.');
+  }
+  if (install.receiptType === 'Production') throw new HttpError(403, 'not_testflight', 'Only TestFlight’s installs.');
+  const { credited, balance } = await record(env, account, `install-${install.appTransactionId}`, 'testflight',
+    TEST_POINTS, String(install.receiptType), 'testflight');
+  return json({ points: points(balance), credited, testPoints: await testPoints(env, account.id) }, 200,
+    pointsHeader(balance));
+}
+
+/**
+ * Credits what `id` gives once, recorded as a purchase: no more than the account's test points left where nothing was
+ * paid, in one statement, so two at once can't both take the last of them. Sent again (the answer to the first time was
+ * lost), it gives nothing more, and tells what it gave then; another account gets nothing from it.
+ */
+async function record(env: Env, account: Account, id: string, product: string, pack: number, environment: string,
+  kind: string): Promise<{ credited: number; balance: number }> {
   const inserted = await env.DB.prepare(`INSERT OR IGNORE INTO purchases
-    (transaction_id, account, product, points, environment, revoked, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)`)
-    .bind(String(transaction.transactionId), account.id, transaction.productId, count, String(transaction.environment),
-      Date.now())
-    .run();
-  const balance = inserted.meta.changes > 0
-    ? await credit(env, account.id, count * POINT, 'purchase', String(transaction.transactionId))
-    : account.balance;
-  return json({ points: points(balance) }, 200, pointsHeader(balance));
+    (transaction_id, account, product, points, environment, revoked, created_at)
+    SELECT ?1, ?2, ?3, CASE WHEN ?5 = 'Production' THEN ?4 ELSE max(0, min(?4, ?7 - (SELECT coalesce(sum(points), 0)
+      FROM purchases WHERE account = ?2 AND environment != 'Production' AND revoked = 0))) END, ?5, 0, ?6
+    RETURNING points`)
+    .bind(id, account.id, product, pack, environment, Date.now(), TEST_POINTS)
+    .first<{ points: number }>();
+  if (!inserted) {
+    const earlier = await env.DB.prepare('SELECT points FROM purchases WHERE transaction_id = ?1 AND account = ?2')
+      .bind(id, account.id).first<{ points: number }>();
+    return { credited: earlier?.points ?? 0, balance: account.balance };
+  }
+  const balance = inserted.points > 0 ? await credit(env, account.id, inserted.points * POINT, kind, id) : account.balance;
+  return { credited: inserted.points, balance };
 }
 
 /**

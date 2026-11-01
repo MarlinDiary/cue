@@ -15,7 +15,8 @@ function decodeText(part: string): string {
 }
 
 /**
- * The payload of something the App Store signed (a transaction, a notification), once its signature is checked: the
+ * The payload of something the App Store signed (a transaction, a notification, an app's install), once its signature
+ * is checked: the
  * certificates it carries must chain up to Apple's root, and its leaf must have signed it. StoreKit testing in Xcode
  * signs with a certificate of its own, accepted only when `allowXcode` (local development).
  */
@@ -28,8 +29,9 @@ export async function verifySigned(jws: string, options: { allowXcode: boolean; 
     throw new SignatureError('Unexpected signature format.');
   }
   const chain = (header.x5c as string[]).map((der) => new X509Certificate(base64ToBytes(der)));
-  const xcode = payload.environment === 'Xcode' || payload.environment === 'LocalTesting'
-    || payload.data?.environment === 'Xcode' || payload.data?.environment === 'LocalTesting';
+  // A transaction and a notification say where they were made as `environment`, an app's install as `receiptType`.
+  const xcode = [payload.environment, payload.data?.environment, payload.receiptType]
+    .some((place) => place === 'Xcode' || place === 'LocalTesting');
   if (xcode) {
     if (!options.allowXcode) throw new SignatureError('Signed by Xcode, outside local development.');
   } else {

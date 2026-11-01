@@ -2,11 +2,13 @@ import StoreKit
 import SwiftUI
 
 /// The account's points and the packs that buy more: a section of Settings, and a sheet of its own when a word or a
-/// question needs more points than are left. A pack's name and price are the App Store's.
+/// question needs more points than are left. A pack's name and price are the App Store's. TestFlight sells nothing: it
+/// gives each tester their points (`PointStore.testFlight`), and says so.
 struct PointsSection: View {
     /// "Points" over the section: in Settings, not in the sheet that is titled so.
     var titled = true
     @State private var points = Points.shared
+    @State private var store = PointStore.shared
 
     var body: some View {
         Section {
@@ -14,16 +16,42 @@ struct PointsSection: View {
                 Text(points.balance.map { "\($0.formatted(.number.precision(.fractionLength(0...1)))) points" } ?? "—")
                     .monospacedDigit()
             }
-            ForEach(PointStore.products, id: \.self) { id in
-                ProductView(id: id)
-                    .productViewStyle(.compact)
+            if !store.testFlight {
+                ForEach(PointStore.products, id: \.self) { id in
+                    ProductView(id: id)
+                        .productViewStyle(.compact)
+                }
             }
         } header: {
             if titled { Text("Points") }
         } footer: {
-            Text("A new word takes about 1 point, a question 0.3 to 0.5, and a word someone has already added 0.2. Points don’t expire.")
+            VStack(alignment: .leading, spacing: 8) {
+                Text("A new word takes about 1 point, a question 0.3 to 0.5, and a word someone has already added 0.2. Points don’t expire.")
+                if store.testFlight, let test = points.testPoints {
+                    Text("TestFlight gives each tester \(test.limit) points. When they run out, you can use your own OpenAI key instead.")
+                }
+            }
         }
         .task { await points.refresh() }
+        .alert(store.shortfall.map(Self.title) ?? "", isPresented: told, presenting: store.shortfall) { _ in
+        } message: { shortfall in
+            Text(Self.message(shortfall))
+        }
+    }
+
+    private var told: Binding<Bool> {
+        Binding { store.shortfall != nil } set: { if !$0 { store.shortfall = nil } }
+    }
+
+    private static func title(_ shortfall: PointStore.Shortfall) -> String {
+        shortfall.credited == 0 ? String(localized: "No Test Points Left")
+            : String(localized: "\(shortfall.credited) Points Added")
+    }
+
+    private static func message(_ shortfall: PointStore.Shortfall) -> String {
+        shortfall.credited == 0
+            ? String(localized: "In TestFlight, buying points is free, up to \(shortfall.limit) for each tester, and you’ve had them all. To keep going, you can use your own OpenAI key instead.")
+            : String(localized: "In TestFlight, buying points is free, up to \(shortfall.limit) for each tester: this pack gave the last \(shortfall.credited).")
     }
 }
 
@@ -68,13 +96,13 @@ struct AIConsentView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Image(systemName: "sparkles")
+                    Image(systemName: "sparkle")
                         .font(.system(size: 40))
                         .foregroundStyle(.secondary)
                     Text("Cue Uses AI")
                         .font(.title.bold())
-                    Text("Cue writes each word’s entry and draws its picture, reads words aloud and answers your questions with OpenAI’s models.")
-                    Text("To do that, what you add or ask is sent to OpenAI, with the words on your wall when you ask about them: through Cue’s server when you use points, or straight from this device with your own OpenAI key. OpenAI doesn’t use it to train its models.")
+                    Text("Cue writes each word’s entry and draws its picture, reads words aloud, writes down what you say and answers your questions with OpenAI’s models.")
+                    Text("To do that, what you add, ask or say is sent to OpenAI, with the words on your wall when you ask about them: through Cue’s server when you use points, or straight from this device with your own OpenAI key. OpenAI doesn’t use it to train its models.")
                     Text("Cue’s server keeps each word’s entry and picture, to give to the next person who adds the same word, but not who added it or what you asked.")
                         .foregroundStyle(.secondary)
                 }

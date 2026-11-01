@@ -1,9 +1,11 @@
 import AVFoundation
 import CryptoKit
 import Observation
+import SwiftData
 
 /// Reads words and sentences aloud in a natural American voice: OpenAI's gpt-4o-mini-tts, each text asked for once and
-/// kept on the phone, so from then on it plays at once, offline too. The user found the system's British voice
+/// kept on the phone and in the user's iCloud (`Voice`), so from then on it plays at once, offline too, and on their
+/// other phones without being asked for again. The user found the system's British voice
 /// unnatural and chose American English, voice and IPA alike (2026-10-06). No system voice stands in when a fetch
 /// fails: nothing plays, so the failure shows (no fallbacks while the app is being built, user, 2026-10-06).
 @MainActor
@@ -20,14 +22,16 @@ final class Speech {
     @ObservationIgnored private let playerDelegate = PlayerDelegate()
     /// Fetches under way, so a text asked for twice, by a tap and by `prepare`, is fetched once.
     @ObservationIgnored private var fetches: [String: Task<URL?, Never>] = [:]
+    /// The store, where every voice is kept for the user's other phones too, through iCloud (`Voice`).
+    @ObservationIgnored private var context: ModelContext?
 
     private static let model = "gpt-4o-mini-tts"
     /// One of the two voices OpenAI recommends for the best quality.
     private static let voice = "marin"
     private static let instructions = Prompts.text("speech-instructions")
 
-    /// Where the voices are kept: one file per text, named by everything that shapes its sound. Kept for good (not in
-    /// Caches, which the system may empty), but out of backups, since they can always be fetched again.
+    /// Where the voices are kept on the phone: one file per text, named by everything that shapes its sound. Kept for
+    /// good (not in Caches, which the system may empty), but out of backups: they are in the store (`Voice`).
     private static let directory: URL = {
         var url = URL.applicationSupportDirectory.appending(path: "Speech", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -83,16 +87,42 @@ final class Speech {
         reader = nil
     }
 
-    private static func file(for text: String) -> URL {
+    /// A voice's name, as its file and as kept in the store: everything that shapes its sound.
+    static func name(for text: String) -> String {
         let key = [model, voice, instructions, text].joined(separator: "\u{1F}")
-        let name = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appending(path: "\(name).mp3")
+        return SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The text's voice on the phone, fetched the first time; nil without a key or a connection.
+    /// Keeps every voice in the store from now on, and on each phone once, the voices it fetched before they were
+    /// kept there, so another phone has them too.
+    func attach(_ context: ModelContext) {
+        self.context = context
+        guard !UserDefaults.standard.bool(forKey: Self.keptBeforeKey) else { return }
+        Task {
+            var descriptor = FetchDescriptor<Voice>()
+            descriptor.propertiesToFetch = [\.name]
+            let kept = Set((try? context.fetch(descriptor))?.map(\.name) ?? [])
+            let files = (try? FileManager.default.contentsOfDirectory(at: Self.directory,
+                                                                       includingPropertiesForKeys: nil)) ?? []
+            for file in files where file.pathExtension == "mp3" {
+                let name = file.deletingPathExtension().lastPathComponent
+                guard !kept.contains(name), let audio = try? Data(contentsOf: file) else { continue }
+                context.insert(Voice(name: name, audio: audio))
+            }
+            if (try? context.save()) != nil { UserDefaults.standard.set(true, forKey: Self.keptBeforeKey) }
+        }
+    }
+
+    private static let keptBeforeKey = "voicesKeptInStore"
+
+    /// The text's voice on the phone: kept there, or kept in the store from another phone, or fetched now and kept in
+    /// both; nil without a key or a connection.
     private func audio(for text: String) async -> URL? {
-        let file = Self.file(for: text)
+        let name = Self.name(for: text)
+        let file = Self.directory.appending(path: "\(name).mp3")
         if FileManager.default.fileExists(atPath: file.path) { return file }
+        // Fetched on another of the user's phones: from their iCloud, with nothing asked of AI.
+        if let audio = keptVoice(named: name), (try? audio.write(to: file, options: .atomic)) != nil { return file }
         if let fetch = fetches[text] { return await fetch.value }
         guard let access = try? AIAccess.require() else { return nil }
         let fetch = Task<URL?, Never> {
@@ -118,12 +148,25 @@ final class Speech {
                   (try? CueServer.check(response)) != nil,
                   (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty,
                   (try? data.write(to: file, options: .atomic)) != nil else { return nil }
+            self.keep(data, named: name)
             return file
         }
         fetches[text] = fetch
         let fetched = await fetch.value
         fetches[text] = nil
         return fetched
+    }
+
+    private func keptVoice(named name: String) -> Data? {
+        var descriptor = FetchDescriptor<Voice>(predicate: #Predicate { $0.name == name })
+        descriptor.fetchLimit = 1
+        return (try? context?.fetch(descriptor))?.first?.audio
+    }
+
+    private func keep(_ audio: Data, named name: String) {
+        guard let context else { return }
+        context.insert(Voice(name: name, audio: audio))
+        try? context.save()
     }
 
     /// Ambient audio is silenced by the phone's silent mode and plays along with whatever else is playing; playback

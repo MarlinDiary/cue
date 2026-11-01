@@ -131,6 +131,11 @@ export async function mock(path: string, body: any): Promise<Response> {
     return json({ data: [{ b64_json: PNG }], usage: { input_tokens: 401, input_tokens_details: { text_tokens: 401, image_tokens: 0 },
       output_tokens: 439 } });
   }
+  if (path === 'audio/transcriptions') {
+    await sleep(400);
+    return json({ text: '我想加一个词 serendipity', languages: [{ code: 'zh' }, { code: 'en' }],
+      usage: { type: 'duration', seconds: 4 } });
+  }
   if (path === 'audio/speech') {
     await sleep(300);
     return new Response(bytes(MP3), { headers: { 'Content-Type': 'audio/mpeg' } });

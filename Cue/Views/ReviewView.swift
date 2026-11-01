@@ -61,6 +61,9 @@ struct ReviewView: View {
     /// Today's review so far, for the ring at the bottom left (`TodayRing`): measured as review opens and after each
     /// answer (`measure`).
     @State private var progress = 0.0
+    /// The words to remember each day, set from the ring (`DailyGoalSheet`).
+    @AppStorage(Recall.goalKey) private var dailyGoal = Recall.defaultGoal
+    @State private var settingGoal = false
     /// Answers given, to tell when the swiping has paused.
     @State private var answers = 0
     /// The card in play, the one under it that comes next, and answered cards on their way off.
@@ -95,11 +98,22 @@ struct ReviewView: View {
     /// Where the bottom of the screen is: how far a card falls to be off it.
     @State private var screenBottom: CGFloat = 0
 
+    @Environment(\.verticalBar) private var verticalBar
+    /// As a tab (iPhone Duo): nothing to close, and the ring in the bar with its menu, the tabs being at the foot.
+    @Environment(\.asTab) private var asTab
+    @Environment(\.addWord) private var addWord
+    @Environment(\.layoutDirection) private var layoutDirection
     private let speech = Speech.shared
     /// What review reads aloud unasked: nothing on the card lights up for it.
     private static let reader = "review"
     /// How far a card is pulled, or would carry on if let go, before letting go answers it.
     private static let threshold: CGFloat = 110
+    /// The hint under the card: its height, its gap from the card, and the room both take, kept above the card too.
+    private static let hintHeight: CGFloat = 40
+    private static let hintGap: CGFloat = 24
+    private static var hintRoom: CGFloat { hintGap + hintHeight }
+    /// The card's width on the widest iPhone, 440 pt less its margins.
+    private static let largestCard: CGFloat = 392
 
     /// How far the card in play has been pulled aside.
     private var pull: CGSize { top.flatMap { offsets[$0.serial] } ?? .zero }
@@ -112,8 +126,12 @@ struct ReviewView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 24) {
-                Spacer(minLength: 0)
+            VStack(spacing: 0) {
+                // The card itself in the middle, the hint under it having no say in where it stands: as much room is
+                // kept above the card as the hint takes below it (user, 2026-10-31: "上下居中的时候不应该考虑什么'tap
+                // the card'这一行小字啊？它是应该直接居中才对啊"; centred together with the hint, the card stood 32 pt
+                // above the middle).
+                Spacer(minLength: Self.hintRoom)
                 ZStack {
                     // The deck's shadow, under everything and always the same, whatever cards come and go above it,
                     // until there are none.
@@ -127,25 +145,54 @@ struct ReviewView: View {
                         }
                     }
                 }
+                // No larger than the largest iPhone has it: on iPhone Duo's inner screen it was as tall as the screen
+                // let it be, the hint pressed against the bottom.
+                .frame(maxWidth: Self.largestCard)
+                // The hint just under the card, behind the deck, so a card drifting down as it goes passes over it
+                // (user, 2026-10-07: "'tap the card'…难道不该在下面吗？怎么浮在最上方？"), as wide as the card's margins
+                // let it be.
+                .background(alignment: .bottom) {
+                    hint
+                        .opacity(empty ? 0 : 1)
+                        .frame(height: Self.hintHeight)
+                        .padding(.horizontal, -24)
+                        .alignmentGuide(.bottom) { $0[.top] - Self.hintGap }
+                }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { deck = $0 }
-                .padding(.horizontal, 24)
-                // Over the hint below, which a card drifting down as it goes would otherwise pass under (user,
-                // 2026-10-07: "'tap the card'…难道不该在下面吗？怎么浮在最上方？").
+                .padding(.leading, 24)
+                .padding(.trailing, verticalBar ? WallMetrics.towardColumn : 24)
                 .zIndex(1)
-                // The hint's room is kept when there is none, so the cards never move.
-                Color.clear
-                    .frame(height: 40)
-                    .overlay { hint.opacity(empty ? 0 : 1) }
-                Spacer(minLength: 0)
+                Spacer(minLength: Self.hintRoom)
             }
             .frame(maxWidth: .infinity)
+            // In the middle of the screen itself: the bar at the top is only its two buttons, floating, and below it
+            // the card stood 40 pt low on a phone.
+            .ignoresSafeArea(.container, edges: .vertical)
             .overlay {
                 // Where the wall's Review button is, in the same glass, so review opens on what was tapped.
-                if loaded && !empty {
-                    TodayRing(progress: progress)
+                if loaded && !empty && !verticalBar && !asTab {
+                    ring
                         .padding(WallMetrics.barInset)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                         .ignoresSafeArea()
+                }
+            }
+            .overlay {
+                // With the bars down the side of the screen (iPhone Duo): at the foot of the column, under its ✕ and
+                // More, where the wall keeps Review, rather than at the bottom left (user, 2026-10-31: "那个进度条，它怎么
+                // 也还仍然在左下角呀，这也是不对的吧"). Placed by hand: the column takes only buttons with a symbol, and
+                // a ring of our own as one went into a bar along the bottom instead.
+                if loaded && !empty && verticalBar && !asTab {
+                    GeometryReader { proxy in
+                        // Down the middle of the column, as the system sets its buttons and the status bar there.
+                        let size = UIWindow.shown?.bounds.size ?? .zero
+                        let origin = proxy.frame(in: .global).origin
+                        let x = layoutDirection == .leftToRight ? size.width - WallMetrics.columnMiddle
+                            : WallMetrics.columnMiddle
+                        ring
+                            .position(x: x - origin.x,
+                                      y: size.height - WallMetrics.barInset - WallMetrics.barHeight / 2 - origin.y)
+                    }
                 }
             }
             .overlay {
@@ -165,17 +212,43 @@ struct ReviewView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { screenBottom = $0 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(role: .close) { dismiss() }
+                if !asTab {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(role: .close) { dismiss() }
+                    }
                 }
                 if top != nil {
                     ToolbarItem(placement: .topBarTrailing) { menu }
+                }
+                // As a tab: in the column with its menu, the tabs being at its foot. The column takes only buttons
+                // with a symbol (the ring of our own went into a bar across the top), so it is the system's circle,
+                // drawn as far round as today has come, and its check once done; it sets the goal, as the ring does.
+                if let addWord {
+                    ToolbarItem(placement: .bottomBar) { AddWordButton(action: addWord) }
+                }
+                if asTab, loaded, !empty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { settingGoal = true } label: {
+                            Label {
+                                Text("Today’s Review")
+                            } icon: {
+                                Image(systemName: progress >= 1 ? "checkmark" : "circle",
+                                      variableValue: progress >= 1 ? nil : max(progress, 0.02))
+                                    .symbolVariableValueMode(.draw)
+                                    .contentTransition(.symbolEffect(.replace))
+                            }
+                        }
+                        .tint(.green)
+                        .accessibilityHint("Sets the daily goal")
+                    }
                 }
             }
             // A deck's name over it; review itself has none.
             .navigationTitle(handed?.title ?? "")
             .navigationBarTitleDisplayMode(.inline)
         }
+        .sheet(isPresented: $settingGoal) { DailyGoalSheet() }
+        .onChange(of: dailyGoal) { measure() }
         // The word's page, zoomed out of the card and closed back into it: the page alone, to read.
         .fullScreenCover(item: $opened) { card in
             if let word = words[card.word] {
@@ -309,6 +382,17 @@ struct ReviewView: View {
             .foregroundStyle(.tertiary)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 48)
+    }
+
+    /// Today's ring, which sets the day's goal when tapped (user, 2026-11-01: "点击这个 ring 的时候，我们可以去把这个 set
+    /// goal 的设置页面给呼出来"); a deck's, its share of its cards, only shows.
+    private var ring: some View {
+        Button { settingGoal = true } label: {
+            TodayRing(progress: progress, interactive: handed == nil)
+        }
+        .buttonStyle(.plain)
+        .allowsHitTesting(handed == nil)
+        .accessibilityHint(handed == nil ? "Sets the daily goal" : "")
     }
 
     /// The card in play's menu, at the top right, where the wall has its More: leaving the word out of review. (Its
@@ -512,38 +596,18 @@ struct ReviewView: View {
         under = queue.next(among: pool, states: states, at: .now)
     }
 
-    /// Today's review so far: of the words to review today, the share remembered today; all of it when there are none.
-    /// A word is to review today while it is forgotten and not remembered since, or if its chance of being remembered
-    /// falls below 90% before the day is out, this evening as well as now (`Recall.isDue` at the day's end); one
-    /// remembered today is done for the day, however its chance falls by tonight. So the ring goes back as well as on
-    /// (user, 2026-10-10, after hearing that reviewing on past the words due adds next to nothing: "左下角弄一个绿色的那种
-    /// 圆环进度条？这个进度条可增可退？全完成就多个check？"), but only as a word is forgotten, or as words are added that
-    /// are to be learnt today, never by itself as the day goes on (2026-10-18: "今天一天已经完成了…有时候我再看下来的时候，
-    /// 它会返回，就是变成没完成的状态"). Measured as it was then, a word forgotten in the morning and remembered a few cards
-    /// later fell due again five hours on (held a fifth of a day, as a new word is), and so did a word added that
-    /// morning, or one of several days falling due in the evening.
+    /// Today's review so far (`Recall.todayProgress`); a deck's, the share of its cards remembered today.
     private func measure() {
         let now = Date.now
-        let start = Recall.dayStart(at: now)
-        let rememberedToday = { (word: Word) in
-            states[word.id].map { $0.reviewedAt >= start && $0.forgotten != true } ?? false
-        }
-        // A deck's: the share of its cards remembered today.
         if handed != nil {
-            let done = pool.filter(rememberedToday).count
+            let start = Recall.dayStart(at: now)
+            let done = pool.filter { word in
+                states[word.id].map { $0.reviewedAt >= start && $0.forgotten != true } ?? false
+            }.count
             progress = pool.isEmpty ? 1 : Double(done) / Double(pool.count)
             return
         }
-        let end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? now
-        var done = 0, due = 0
-        for word in pool {
-            if rememberedToday(word) {
-                done += 1
-            } else if Recall.isDue(states[word.id], since: word.createdAt, at: end) {
-                due += 1
-            }
-        }
-        progress = done + due == 0 ? 1 : Double(done) / Double(done + due)
+        progress = Recall.todayProgress(pool.map { states[$0.id] }, goal: dailyGoal, at: now)
     }
 
     /// Writes the answers given to their words and saves them, once no answer has come for 2 s and no card is held or
@@ -642,10 +706,12 @@ private struct ReviewCard: View {
         let grey = Color(uiColor: .secondaryLabel)
         return VStack(alignment: .leading, spacing: 0) {
             piece(cue: !asksEnglish, delay: 0.12) { lean in
+                // A single word on one line, shrinking to fit, as on the wall's card: given four, a long one broke in
+                // the middle ("procrastinat", "e").
                 Text(word.text)
                     .font(.system(size: 24 * s, weight: .bold))
                     .multilineTextAlignment(.center)
-                    .lineLimit(4)
+                    .lineLimit(word.text.contains(" ") ? 4 : 1)
                     .minimumScaleFactor(0.6)
                     .textRenderer(LeaningLines(lean: lean))
             }
@@ -742,8 +808,30 @@ private let reviewPace: Double = {
 /// the way the iPhone Duo's status icon moves (`DuoLine`), and back the same way when a word falls due again: chosen
 /// after five other ways ("大方向对了"), flung out twice as far as it first was ("更开那个我最喜欢").
 /// No number: review never counts.
+/// A 48 pt glass circle round the ring, where it stands on its own.
+private struct OwnGlass: ViewModifier {
+    let shown: Bool
+    /// Whether the glass answers a finger, as a button's does.
+    var interactive = false
+
+    func body(content: Content) -> some View {
+        if shown {
+            content
+                .frame(width: WallMetrics.barHeight, height: WallMetrics.barHeight)
+                .glassEffect(interactive ? .regular.interactive() : .regular, in: .circle)
+        } else {
+            content
+        }
+    }
+}
+
 struct TodayRing: View {
     var progress: Double
+    /// Whether it stands in a glass circle of its own: not in the column down the side of the screen (iPhone Duo),
+    /// whose own glass it stands in there.
+    var ownGlass = true
+    /// Whether its glass answers a finger: it is a button (`ReviewView.ring`).
+    var interactive = false
     /// The line's way between the ring (0) and the check (1).
     @State private var line: Run
     /// How far round the ring is drawn: the ring the line comes back as, and leaves from.
@@ -803,8 +891,10 @@ struct TodayRing: View {
         }
     }
 
-    init(progress: Double) {
+    init(progress: Double, ownGlass: Bool = true, interactive: Bool = false) {
         self.progress = progress
+        self.ownGlass = ownGlass
+        self.interactive = interactive
         let time: Double = progress >= 1 ? 1 : 0
         _line = State(initialValue: Run(from: time, to: time, start: .distantPast, length: 0))
         _fill = State(initialValue: Glide(target: min(progress, 1)))
@@ -831,8 +921,7 @@ struct TodayRing: View {
             .transaction { $0.animation = nil }
         }
         .frame(width: 22, height: 22)
-        .frame(width: WallMetrics.barHeight, height: WallMetrics.barHeight)
-        .glassEffect(.regular, in: .circle)
+        .modifier(OwnGlass(shown: ownGlass, interactive: interactive))
         .onChange(of: progress) { _, new in show(new) }
         .task(id: until) {
             let rest = until.timeIntervalSinceNow
@@ -870,6 +959,59 @@ struct TodayRing: View {
         }
         moving = true
         until = max(line.end, fill.end)
+    }
+}
+
+/// The words to remember each day, set from today's ring (user, 2026-11-01: "还是要设置一个每日目标，这个大家才有动力
+/// 学习"): a large number with − and + either side, as Fitness changes its Move goal, in steps of five, kept as it is
+/// changed, the ring following.
+struct DailyGoalSheet: View {
+    @AppStorage(Recall.goalKey) private var goal = Recall.defaultGoal
+    @Environment(\.dismiss) private var dismiss
+
+    private static let step = 5
+    private static let range = 5...200
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                Text("Words to remember each day")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 28) {
+                    Button("Fewer", systemImage: "minus") { change(by: -Self.step) }
+                        .disabled(goal <= Self.range.lowerBound)
+                    Text(goal, format: .number)
+                        .font(.system(size: 64, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .contentTransition(.numericText(value: Double(goal)))
+                        .frame(minWidth: 120)
+                    Button("More", systemImage: "plus") { change(by: Self.step) }
+                        .disabled(goal >= Self.range.upperBound)
+                }
+                .labelStyle(BarCircle())
+                .buttonStyle(.plain)
+                Text("Review shows the words you’re most likely to forget first. The ring closes once you’ve remembered this many today, and you can keep going.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("Daily Goal")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .confirm) { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+        .sensoryFeedback(.selection, trigger: goal)
+    }
+
+    private func change(by amount: Int) {
+        withAnimation(.smooth) { goal = min(max(goal + amount, Self.range.lowerBound), Self.range.upperBound) }
     }
 }
 

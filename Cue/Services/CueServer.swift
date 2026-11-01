@@ -168,14 +168,33 @@ final class Points {
 
     /// Nil until the server has said.
     var balance: Double?
+    /// What is left of the account's test points, as the server last told them: in TestFlight, buying points costs
+    /// nothing, and gives each account no more than these (server/src/routes.ts, `TEST_POINTS`).
+    var testPoints: TestPoints?
+
+    struct TestPoints {
+        var limit: Int
+        var left: Int
+
+        init?(_ reply: [String: Any]?) {
+            guard let test = reply?["testPoints"] as? [String: Any], let limit = test["limit"] as? Int,
+                  let left = test["left"] as? Int else { return nil }
+            self.limit = limit
+            self.left = left
+        }
+    }
 
     /// What a new word and a question can take at most: below them, the app asks for more points before sending, as
     /// the server would refuse them (server/src/routes.ts, `NEW_WORD`, `CHAT_HOLD`).
     static let newWord = 1.5
     static let question = 1.2
+    /// A minute of speech written out (`TRANSCRIBE_HOLD`).
+    static let dictation = 0.2
 
     func refresh() async {
         guard AIAccess.mode == .points, AIConsent.given else { return }
+        // TestFlight's points first, so the balance read after has them.
+        await PointStore.shared.claimTestPoints()
         var request = URLRequest(url: CueServer.base.appending(path: "v1/account"))
         request.timeoutInterval = 15
         request.setValue(CueAccount.authorization, forHTTPHeaderField: "Authorization")
@@ -184,6 +203,7 @@ final class Points {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let points = (json["points"] as? NSNumber)?.doubleValue else { return }
         balance = points
+        testPoints = TestPoints(json)
     }
 }
 

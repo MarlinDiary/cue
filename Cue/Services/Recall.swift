@@ -26,6 +26,32 @@ enum Recall {
         state?.forgotten == true || chance(of: state, since: saved, at: now) < dueBelow
     }
 
+    /// How many words the user means to remember each day (`DailyGoalSheet`), kept on the phone.
+    static let goalKey = "dailyGoal"
+    static let defaultGoal = 30
+    static var dailyGoal: Int {
+        let goal = UserDefaults.standard.integer(forKey: goalKey)
+        return goal > 0 ? goal : defaultGoal
+    }
+
+    /// Today's review so far, for its ring, in review and on the widgets: the words remembered today, of the day's goal,
+    /// or of every word when there are fewer (user, 2026-11-01: "设置一个每日目标…每天学会 50 个单词…目标之后就是也可以看
+    /// 新的单词"). Review deals the word most likely forgotten first, so the day's words are the ones most in need of it,
+    /// and others each day ("不能说每天都是同样的 50 个单词作为目标"). A word counts once, while its last answer today is
+    /// that it was remembered: the ring goes back as one is forgotten (2026-10-10: "这个进度条可增可退？全完成就多个
+    /// check？"), never by itself as the day goes on (2026-10-18: "有时候我再看下来的时候，它会返回"). It was the share of the
+    /// words falling due today until the goal. `states`: each word's.
+    static func todayProgress(_ states: [State?], goal: Int = dailyGoal, at now: Date) -> Double {
+        let start = dayStart(at: now)
+        let target = min(goal, states.count)
+        guard target > 0 else { return 1 }
+        let done = states.count { state in
+            guard let state else { return false }
+            return state.reviewedAt >= start && state.forgotten != true
+        }
+        return min(Double(done) / Double(target), 1)
+    }
+
     /// When review's day began: at 4 in the morning, as Anki's does, so a review late at night counts for the day it
     /// belongs to.
     static func dayStart(at now: Date) -> Date {

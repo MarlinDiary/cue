@@ -7,6 +7,7 @@ struct WordPage: View {
     @Bindable var word: Word
     /// Told whether the big headword has scrolled up under the bar, which then shows the word instead.
     var onTitleHidden: (Bool) -> Void = { _ in }
+    @Environment(\.verticalBar) private var verticalBar
     @Environment(\.modelContext) private var modelContext
 
     private let speech = Speech.shared
@@ -139,7 +140,8 @@ struct WordPage: View {
                                         } preview: {
                                             noteView(note)
                                                 .padding(18)
-                                                .frame(width: UIScreen.main.bounds.width - 32, alignment: .leading)
+                                                .frame(width: (UIWindow.shown?.safeWidth ?? 0) - 32,
+                                                       alignment: .leading)
                                                 // Its whole height: offered its ideal size, the answer was cut short.
                                                 .fixedSize(horizontal: false, vertical: true)
                                                 .background(Color(.systemBackground))
@@ -169,9 +171,13 @@ struct WordPage: View {
                         .transition(.identity)
                 }
             }
-            .padding(.horizontal, 24)
+            .padding(.leading, 24)
+            .padding(.trailing, verticalBar ? 12 : 24)
             .padding(.bottom, 48)
             .animation(.smooth(duration: 0.45), value: entry)
+            // Its lines no longer than they read well, the room beside them left blank, on a wide screen.
+            .frame(maxWidth: WallMetrics.readableWidth + 48)
+            .frame(maxWidth: .infinity)
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         // The caret and selection in the text's own colour without one: never the system's blue.
@@ -189,8 +195,11 @@ struct WordPage: View {
         }
         .sheet(item: $gate) { gate in
             AIGateSheet(gate: gate) {
-                lexicographer.write(word)
-                if word.imageData == nil { illustrator.draw(word) }
+                Task {
+                    await Points.shared.refresh()
+                    lexicographer.write(word)
+                    if word.imageData == nil { illustrator.draw(word) }
+                }
             }
         }
         .onAppear {
@@ -222,7 +231,7 @@ struct WordPage: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } else {
-                    Button("Turn On AI", systemImage: "sparkles") { gate = .consent }
+                    Button("Turn On AI", systemImage: "sparkle") { gate = .consent }
                         .buttonStyle(.glass)
                 }
             }
@@ -448,16 +457,7 @@ struct WordPage: View {
 
     /// Sentence with the word (or a form of it) in bold, in the sentence's own colour: blue would read as a link.
     private func highlighted(_ sentence: String) -> Text {
-        var attributed = AttributedString(sentence)
-        let stem = String(word.text.lowercased().prefix(max(word.text.count - 2, 3)))
-        if let range = attributed.range(of: stem, options: .caseInsensitive) {
-            var end = range.upperBound
-            while end < attributed.endIndex, attributed.characters[end].isLetter {
-                end = attributed.characters.index(after: end)
-            }
-            attributed[range.lowerBound..<end].inlinePresentationIntent = .stronglyEmphasized
-        }
-        return Text(attributed)
+        Text(emphasizing(word.text, in: sentence))
     }
 
     // MARK: Actions
@@ -478,12 +478,23 @@ struct WordPager: View {
     /// The words before and after one on the wall; none in review.
     let neighbors: ((Word) -> (previous: Word?, next: Word?))?
     let onShow: (Word) -> Void
+    /// The word showing, from the one it opens on to each it turns to: the wall's word being read (iPhone Duo).
+    let onCurrent: (Word) -> Void
+    /// Opened over the whole screen rather than pushed (iPhone Duo's cover, `HomeView.covering`): the way back, where a
+    /// pushed page has the system's, everything else as on a pushed page.
+    let onBack: (() -> Void)?
     let onDelete: (Word) -> Void
     /// In review: closes the page, from ✕ at the top left, where every ✕ in the app is (user, 2026-10-09: "左右叉叉都统一在
     /// 左上角吧").
     let onClose: (() -> Void)?
 
+    /// The word asked for: the one it opened with, or beside the wall (iPhone Duo's inner screen) the one picked there,
+    /// which the page then shows in place of its own, at once, as a page beside a list does.
+    private let asked: Word
+    /// Whether it stands beside the wall rather than over it: no words to step through then, the wall being there.
+    private let beside: Bool
     @Environment(\.modelContext) private var context
+    @Environment(\.verticalBar) private var verticalBar
     @State private var current: Word
     /// The side the page showing came in from: the bottom for the word after, the top for the one before.
     @State private var edge: Edge = .bottom
@@ -498,12 +509,17 @@ struct WordPager: View {
     private let lexicographer = Lexicographer.shared
 
     init(word: Word, zoom: Namespace.ID? = nil, neighbors: ((Word) -> (previous: Word?, next: Word?))? = nil,
-         onShow: @escaping (Word) -> Void = { _ in }, onDelete: @escaping (Word) -> Void = { _ in },
-         onClose: (() -> Void)? = nil) {
+         beside: Bool = false, onShow: @escaping (Word) -> Void = { _ in },
+         onDelete: @escaping (Word) -> Void = { _ in }, onClose: (() -> Void)? = nil,
+         onCurrent: @escaping (Word) -> Void = { _ in }, onBack: (() -> Void)? = nil) {
         _current = State(initialValue: word)
+        asked = word
+        self.beside = beside
         self.zoom = zoom
         self.neighbors = neighbors
         self.onShow = onShow
+        self.onCurrent = onCurrent
+        self.onBack = onBack
         self.onDelete = onDelete
         self.onClose = onClose
     }
@@ -524,7 +540,19 @@ struct WordPager: View {
             .transition(.push(from: edge))
         }
         .safeAreaInset(edge: .bottom) {
-            if onClose == nil { bottomBar(previous: previous, next: next) }
+            if onClose == nil, !verticalBar { bottomBar(previous: previous, next: next) }
+        }
+        .overlay {
+            if onClose == nil, verticalBar, !beside {
+                // Across the whole screen, the column being outside the page's safe area.
+                ZStack(alignment: .bottomTrailing) {
+                    Color.clear
+                    columnBar(previous: previous, next: next)
+                        .padding(.trailing, WallMetrics.columnMiddle - Self.columnWidth / 2)
+                        .padding(.bottom, Self.columnFoot)
+                }
+                .ignoresSafeArea()
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -535,6 +563,11 @@ struct WordPager: View {
                     .opacity(titleHidden ? 1 : 0)
             }
             .sharedBackgroundVisibility(.hidden)
+            if let onBack {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Back", systemImage: "chevron.backward", action: onBack)
+                }
+            }
             if let onClose {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(role: .close, action: onClose)
@@ -565,9 +598,14 @@ struct WordPager: View {
                             word.hiddenFromReview.toggle()
                             try? context.save()
                         }
+                        // Beside the wall, with the column holding the wall's own Ask AI: this word's, here.
+                        if beside, verticalBar {
+                            Button("Ask About This Word", systemImage: "sparkle") { showingChat = true }
+                        }
                         Button("Delete", systemImage: "trash", role: .destructive) { onDelete(word) }
                     }
                 }
+
             }
         }
         .sheet(isPresented: $showingSystemDictionary) {
@@ -583,6 +621,12 @@ struct WordPager: View {
         .onAppear { if UserDefaults.standard.bool(forKey: "openWordChat") { showingChat = true } }
         #endif
         .modifier(ZoomsOut(of: word.id, in: zoom))
+        .onChange(of: current.id, initial: true) { onCurrent(current) }
+        .onChange(of: asked.id) {
+            guard asked.id != current.id else { return }
+            titleHidden = false
+            current = asked
+        }
     }
 
     /// Turns to `word`, coming in from `edge`. The side is settled first, so that the page going off takes the
@@ -620,7 +664,7 @@ struct WordPager: View {
                 }
                 Spacer(minLength: 0)
                 Button { showingChat = true } label: {
-                    Image(systemName: "sparkles")
+                    Image(systemName: "sparkle")
                         .font(.system(size: 19, weight: .medium))
                         .foregroundStyle(.primary)
                         .frame(width: WallMetrics.barHeight, height: WallMetrics.barHeight)
@@ -633,6 +677,46 @@ struct WordPager: View {
         }
         .padding(.horizontal, WallMetrics.barInset)
         .padding(.bottom, WallMetrics.barInset - 34)
+    }
+
+    /// The column's own capsule's size there, measured (iOS 27.1, iPhone Duo's cover): 49 pt across, 51 pt a button, its
+    /// foot 24 pt over the screen's.
+    private static let columnWidth: CGFloat = 49
+    private static let columnStep: CGFloat = 51
+    private static let columnFoot: CGFloat = 24
+
+    /// Over the wall with the bars down the side (iPhone Duo's cover): the words before and after, and AI, in a capsule at
+    /// the foot of the column, where the system's own would be, drawn as part of the page. As the system's bar buttons,
+    /// they rode the page as it zoomed back into its card, and on the phone were now and then left behind on the wall,
+    /// across its foot (user, 2026-10-31: "又出问题了"; the zoom itself had to stay: "这个代价是我不能接受的"). Drawn here, they
+    /// zoom in and out with the page and go with it.
+    private func columnBar(previous: Word?, next: Word?) -> some View {
+        VStack(spacing: 0) {
+            if neighbors != nil {
+                columnButton("chevron.up", label: "Previous Word", size: 18, enabled: previous != nil) {
+                    if let previous { turn(to: previous, from: .top) }
+                }
+                columnButton("chevron.down", label: "Next Word", size: 18, enabled: next != nil) {
+                    if let next { turn(to: next, from: .bottom) }
+                }
+            }
+            columnButton("sparkle", label: "Ask AI", size: 19, enabled: true) { showingChat = true }
+        }
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+
+    private func columnButton(_ symbol: String, label: LocalizedStringKey, size: CGFloat, enabled: Bool,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .medium))
+                .foregroundStyle(enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                .frame(width: Self.columnWidth, height: Self.columnStep)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
     }
 
     private func stepButton(_ symbol: String, label: LocalizedStringKey, to word: Word?, from edge: Edge) -> some View {

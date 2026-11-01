@@ -19,6 +19,7 @@ import splitInstructions from '../../Cue/Resources/Prompts/split-instructions.tx
 import splitSchema from '../../Cue/Resources/Prompts/split-schema.txt';
 import countInstructions from '../../Cue/Resources/Prompts/count-instructions.txt';
 import countChoices from '../../Cue/Resources/Prompts/count-choices.txt';
+import transcribePrompt from '../../Cue/Resources/Prompts/transcribe-prompt.txt';
 
 /** A prompt with its {{placeholders}} filled in, as the app fills them (`Prompts.text`). */
 function fill(text: string, values: Record<string, string>): string {
@@ -56,4 +57,6 @@ export const prompts = {
   /** Whether one line typed into the wall's field asks for one card or several: a quick question first. */
   countInstructions,
   countChoices: JSON.parse(countChoices) as unknown,
+  /** Who is speaking and in what languages, for writing out what they said. */
+  transcribePrompt,
 };

@@ -16,12 +16,14 @@ export default {
         case 'POST /v1/brief': return await routes.brief(request, env, account);
         case 'POST /v1/chat': return await routes.chat(request, env, ctx, account);
         case 'POST /v1/speech': return await routes.speech(request, env, account);
+        case 'POST /v1/transcribe': return await routes.transcribe(request, env, account);
         case 'POST /v1/decide': return await routes.decide(request, env, account);
         case 'POST /v1/offer': return await routes.offer(request, env, account);
         case 'POST /v1/note': return await routes.note(request, env, account);
         case 'POST /v1/split': return await routes.split(request, env, account);
         case 'POST /v1/count': return await routes.count(request, env, account);
         case 'POST /v1/purchase': return await routes.purchase(request, env, account);
+        case 'POST /v1/test-points': return await routes.testFlightPoints(request, env, account);
         case 'POST /v1/dev/grant': return await routes.grant(request, env, account);
         default: throw new HttpError(404, 'not_found', 'Not found.');
       }

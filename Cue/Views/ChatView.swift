@@ -20,6 +20,9 @@ struct ChatView: View {
 
     let topic: Topic
     @Environment(\.dismiss) private var dismiss
+    /// As a tab (iPhone Duo): nothing to close.
+    @Environment(\.asTab) private var asTab
+    @Environment(\.addWord) private var addWord
     @Query(sort: \Word.createdAt, order: .reverse) private var words: [Word]
     /// Whether the field has the keyboard (`ChatBar`'s focus, kept here).
     @State private var focused = false
@@ -240,7 +243,7 @@ struct ChatView: View {
                                               + WallMetrics.barHeight + Self.margin,
                                           raisedGap: WallMetrics.barInsetOverKeyboard + WallMetrics.barHeight + Self.margin,
                                           fillsAbove: true, top: top + Self.margin) {
-                            ContentUnavailableView("No Questions Yet", systemImage: "sparkles")
+                            ContentUnavailableView("No Questions Yet", systemImage: "sparkle")
                         }
                         .ignoresSafeArea()
                         // Faded, not blurred in, as the empty wall is: around the container, `.blurReplace` or
@@ -281,14 +284,25 @@ struct ChatView: View {
                                       onTouch: { scrolled.carrier?.carry() }) {
                         ChatBar(text: draft, answering: answering, focused: $focused, height: $barHeight,
                                 onSend: { send(draft.wrappedValue) }, onStop: { chats.stop(key) })
+                            // As wide as the conversation above it, on a wide screen.
+                            .frame(maxWidth: WallMetrics.readableWidth + 2 * WallMetrics.barInset)
+                            .frame(maxWidth: .infinity)
                     }
                     .ignoresSafeArea()
                 }
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
+                // The wall's conversation shows no title, which only said again what was tapped to come here (user,
+                // 2026-11-01: "左上角有个那个 Ask AI 的标题，我觉得不需要"); a word's keeps the word. Still there for VoiceOver.
+                .toolbar(removing: topicWord == nil ? .title : nil)
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(role: .close) { dismiss() }
+                    if !asTab {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(role: .close) { dismiss() }
+                        }
+                    }
+                    if let addWord {
+                        ToolbarItem(placement: .bottomBar) { AddWordButton(action: addWord) }
                     }
                     // Delete, for the whole conversation (user, 2026-10-08: "为什么要弄个这个写字的按钮？…还不如弄个删除呢。
                     // 代表删除当时、当前聊天的一切"; a pen and paper, for starting a new chat, read as writing
@@ -316,6 +330,9 @@ struct ChatView: View {
         // capsule's name drawn over each other, both stretched.
         .fullScreenCover(item: $reviewing) { deck in
             ReviewView(deck: deck)
+                // A cover of its own, closed with ✕, though the conversation is a tab.
+                .environment(\.asTab, false)
+                .environment(\.addWord, nil)
         }
         .sheet(item: $gate) { gate in
             AIGateSheet(gate: gate) {
@@ -330,8 +347,9 @@ struct ChatView: View {
         .onAppear {
             chats.open(key)
             let messages = chats.messages(in: key)
-            // A conversation not yet begun, ready for the first question.
-            if messages.isEmpty { focused = true }
+            // A conversation not yet begun, ready for the first question: opened for it, not passed through as a tab,
+            // where the keyboard coming up at once hid the tabs to go on to.
+            if messages.isEmpty, !asTab { focused = true }
             // Laid out just after the page began to come up, out of its animation, and opened at the end of what was
             // written: laid out in it, the conversation's height grew with the page over half a second, and a scroll to
             // its end found no end to go to; and a conversation shorter than the screen, sent to its end in it, with
@@ -389,14 +407,16 @@ struct ChatView: View {
         // As wide as the scroll view offers, the column running past it while the page widens: content wider than the
         // scroll view took no scroll to its end.
         .frame(width: columnWidth)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // In the middle, with room beside it on a wide screen; on a phone it fills the width.
+        .frame(maxWidth: .infinity)
         .background { ScrollViewProbe { scrolled.found($0) } }
     }
 
-    /// The conversation's width as it is once the page is on the screen: the window's, less its margins.
+    /// The conversation's width as it is once the page is on the screen: the window's between its safe area's sides,
+    /// less its margins. (The whole window's ran under iPhone Duo's status bar on its cover screen, which runs down
+    /// the trailing side, and the column was cut off at the leading one.)
     private var columnWidth: CGFloat {
-        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-        return (window?.bounds.width ?? UIScreen.main.bounds.width) - 2 * Self.side
+        min((UIWindow.shown?.safeWidth ?? 0) - 2 * Self.side, WallMetrics.readableWidth)
     }
 
     /// Space between the conversation and the screen's sides.
@@ -452,8 +472,7 @@ struct ChatView: View {
     /// goes to where its end will be with it, in the keyboard's own animation (scrolled by SwiftUI, it stood still while
     /// the keyboard's coming held the main thread, then jumped).
     private func keyboardWillShow(_ note: Notification) {
-        let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
-        let room = max(UIScreen.main.bounds.maxY - frame.minY - WallMetrics.homeIndicator, 0)
+        let room = max((UIWindow.shown?.keyboardHeight(note) ?? 0) - WallMetrics.homeIndicator, 0)
         let coming = !keyboardUp
         keyboardUp = true
         keyboardGoing = false
@@ -776,9 +795,7 @@ struct ChatView: View {
         guard !question.isEmpty, !chats.answering.contains(key) else { return }
         // The question waits in the field while the user agrees to AI, tops up their points or enters a key.
         if let stop = AIGate.check(needing: Points.question) {
-            focused = false
-            gatedOffer = nil
-            gate = stop
+            hold(at: stop)
             return
         }
         draft.wrappedValue = ""
@@ -798,14 +815,24 @@ struct ChatView: View {
     private func keep(_ word: String) {
         guard let keepOnWall else { return }
         if !wallKeys.contains(EntryStyle.key(word)), let stop = AIGate.check(needing: Points.newWord) {
-            focused = false
-            gatedOffer = word
-            gate = stop
+            hold(at: stop, offering: word)
             return
         }
         gatedOffer = nil
         keeping.insert(EntryStyle.key(word))
         keepOnWall(word)
+    }
+
+    /// Holds a question or an offered word at a gate, its sheet asking for agreement, points or a key, the keyboard put
+    /// away first, at once. Still with the field as the sheet came up, the keyboard was given back to it as the sheet
+    /// went, and the question sent on agreeing left it up, `focused` having gone false already (iPhone Duo, 2026-11-01,
+    /// the first question on a new phone: "发完了它也不自动地把键盘落下去"). Put away through `focused`, the field, hosted
+    /// apart in the bar, let go of it only after the sheet had come, on the phone.
+    private func hold(at stop: AIGate, offering word: String? = nil) {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        focused = false
+        gatedOffer = word
+        gate = stop
     }
 
     /// Keeps what an answer offers on the word's page, under You Asked.
@@ -1067,22 +1094,28 @@ private struct ChatBar: View {
     @FocusState private var fieldFocused: Bool
     /// Whether the keyboard is up, inside an animation of its own.
     @State private var raised = false
+    @State private var dictation = Dictation.shared
+    /// This bar, to `Dictation`.
+    @State private var dictating = UUID().uuidString
 
     var body: some View {
         let ready = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let inField = ready || answering
+        let phase = dictation.owner == dictating ? dictation.phase : .idle
         GlassEffectContainer {
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Ask anything", text: $text, axis: .vertical)
+                TextField(phase == .recording ? "Listening…" : phase == .transcribing ? "Writing it down…" : "Ask anything",
+                          text: $text, axis: .vertical)
                     .lineLimit(1...6)
                     .focused($fieldFocused)
                     .padding(.vertical, 13)
-                // Room for the send button, which lies over the glass rather than in it: anything in the glass, or
-                // anywhere in its container, the glass drew in its own vibrant grey.
-                if inField { Color.clear.frame(width: 38, height: 28).padding(.vertical, 10) }
+                // Room for the send button, or the microphone before there is anything to send, which lie over the
+                // glass rather than in it: anything in the glass, or anywhere in its container, the glass drew in its
+                // own vibrant grey.
+                Color.clear.frame(width: 38, height: 28).padding(.vertical, 10)
             }
             .padding(.leading, 20)
-            .padding(.trailing, inField ? 10 : 20)
+            .padding(.trailing, 10)
             .frame(minHeight: WallMetrics.barHeight)
             .contentShape(.rect(cornerRadius: WallMetrics.barHeight / 2, style: .continuous))
             .onTapGesture { fieldFocused = true }
@@ -1092,6 +1125,12 @@ private struct ChatBar: View {
         .overlay(alignment: .bottomTrailing) {
             if inField {
                 sendButton
+                    .padding([.trailing, .bottom], 10 - Self.reach)
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            } else {
+                // What was said is asked at once, with no Send to tap: unlike a word put on the wall, a question asked
+                // wrong costs nothing (user, 2026-11-01: "直接发出去，哪怕发错了也没关系").
+                DictationButton(owner: dictating, text: $text, style: .pill, onDictated: onSend)
                     .padding([.trailing, .bottom], 10 - Self.reach)
                     .transition(.scale(scale: 0.5).combined(with: .opacity))
             }

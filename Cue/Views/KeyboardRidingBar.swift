@@ -2,6 +2,25 @@ import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
+extension UIWindow {
+    /// The window the app is showing in. Never `UIScreen.main`: iPhone Duo has two screens, and the main one may be the
+    /// other (Apple: ambiguous on a device with two displays).
+    static var shown: UIWindow? {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+    }
+
+    /// The window's width between its safe area's sides, which can differ: on iPhone Duo's cover screen the status bar
+    /// runs down the trailing side.
+    var safeWidth: CGFloat { bounds.inset(by: safeAreaInsets).width }
+
+    /// How far up from the window's bottom the keyboard reaches, from a keyboard notification, whose frame is in the
+    /// screen's coordinates.
+    func keyboardHeight(_ note: Notification) -> CGFloat {
+        guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return 0 }
+        return max(bounds.maxY - convert(frame, from: screen.coordinateSpace).minY, 0)
+    }
+}
+
 /// A bar that rides the keyboard exactly: UIKit places it on its keyboard layout guide, which moves in the keyboard's
 /// own animation, drawn by the render server frame for frame with the keys, and under a finger dragging the keyboard
 /// down. Nothing SwiftUI does for the keyboard matched it (measured in the simulator, 2026-10-08): its own keyboard
@@ -29,12 +48,16 @@ struct KeyboardRidingBar<Content: View>: UIViewRepresentable {
     var restingGap: CGFloat
     var raisedGap: CGFloat
     var fillsAbove = false
+    /// Whether the bar reaches past the safe area's trailing edge into the column down the side of the screen
+    /// (iPhone Duo), for a button of its own to stand there.
+    var reachesColumn = false
     var top: CGFloat = 0
     var onTouch: () -> Void = {}
     @ViewBuilder var content: () -> Content
 
     func makeUIView(context: Context) -> Container {
         let container = Container(restingGap: restingGap, raisedGap: raisedGap, fillsAbove: fillsAbove)
+        container.reachesColumn = reachesColumn
         container.onTouch = onTouch
         let hosting = UIHostingController(rootView: content())
         hosting.view.backgroundColor = .clear
@@ -50,13 +73,18 @@ struct KeyboardRidingBar<Content: View>: UIViewRepresentable {
     /// the keyboard came, so an empty conversation's bar and placeholder came up in a 44 pt column, the title broken over
     /// five lines, and spread out to the screen's width in the keyboard's animation, sliding in from the right (measured
     /// in the simulator, 2026-10-09).
+    ///
+    /// As wide as offered once that is more than a sliver: on iPhone Duo's inner screen the wall's bar spans the wall's
+    /// side only, the word's page standing beside it.
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: Container, context: Context) -> CGSize? {
-        let window = uiView.window?.bounds.size ?? UIScreen.main.bounds.size
-        return CGSize(width: window.width, height: proposal.height ?? window.height)
+        let window = (uiView.window ?? UIWindow.shown)?.bounds.size ?? .zero
+        let width = proposal.width.flatMap { $0 >= 200 ? $0 : nil } ?? window.width
+        return CGSize(width: width, height: proposal.height ?? window.height)
     }
 
     func updateUIView(_ container: Container, context: Context) {
         container.onTouch = onTouch
+        container.reachesColumn = reachesColumn
         container.top?.constant = top
         container.hosting?.rootView = content()
         container.fitHeight()
@@ -66,11 +94,21 @@ struct KeyboardRidingBar<Content: View>: UIViewRepresentable {
     final class Container: UIView {
         var hosting: UIHostingController<Content>?
         var onTouch: () -> Void = {}
+        var reachesColumn = false
         /// Where filled content begins, below the top of the screen.
         var top: NSLayoutConstraint?
         private let restingGap: CGFloat
         private let raisedGap: CGFloat
         private let fillsAbove: Bool
+        /// The keyboard as its notices give it while it is up, in the screen's space: what the bar stands on when the
+        /// guide has lost it (`notedBound`). On iPhone Duo, the first keyboard after the app came to the front, a moment
+        /// after it had come up, the guide dropped to a point at the foot of the screen with the keyboard still there,
+        /// and the bar went down behind the keys: Add a Word showed the keyboard and no field, the first time only (on
+        /// the phone, 2026-10-31: "只有第一次的时候会消失"; the simulator never does).
+        private var noted: CGRect?
+        /// The bar's bottom on the noted keyboard's top, held only while the guide has lost the keyboard.
+        private var notedBound: NSLayoutConstraint?
+        private var observers: [NSObjectProtocol] = []
 
         init(restingGap: CGFloat, raisedGap: CGFloat, fillsAbove: Bool) {
             self.restingGap = restingGap
@@ -81,6 +119,25 @@ struct KeyboardRidingBar<Content: View>: UIViewRepresentable {
             let touch = TouchDown()
             touch.action = { [weak self] in self?.onTouch() }
             addGestureRecognizer(touch)
+            let center = NotificationCenter.default
+            observers = [
+                center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] note in
+                    MainActor.assumeIsolated {
+                        self?.noted = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+                        self?.setNeedsLayout()
+                    }
+                },
+                center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.noted = nil
+                        self?.setNeedsLayout()
+                    }
+                },
+            ]
+        }
+
+        deinit {
+            observers.forEach(NotificationCenter.default.removeObserver)
         }
 
         required init?(coder: NSCoder) { fatalError() }
@@ -88,6 +145,9 @@ struct KeyboardRidingBar<Content: View>: UIViewRepresentable {
         /// The hosted view's height: what the content takes at the screen's width. Sized by its intrinsic size, the
         /// content was measured as if the screen were endlessly wide, and a field of several lines stayed one line tall.
         private var height: NSLayoutConstraint?
+        /// The bar's sides, across the window's safe area (`placeAcrossSafeArea`).
+        private var leading: NSLayoutConstraint?
+        private var trailing: NSLayoutConstraint?
 
         func mount(_ hosting: UIHostingController<Content>) {
             self.hosting = hosting
@@ -95,15 +155,16 @@ struct KeyboardRidingBar<Content: View>: UIViewRepresentable {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
             // Its height from the first: at no height, the field in it couldn't take the keyboard as the page opened.
-            let fitting = hosting.sizeThatFits(in: CGSize(width: UIScreen.main.bounds.width,
+            let fitting = hosting.sizeThatFits(in: CGSize(width: UIWindow.shown?.safeWidth ?? 0,
                                                           height: .greatestFiniteMagnitude)).height
             let height = view.heightAnchor.constraint(equalToConstant: fitting)
             height.isActive = true
             self.height = height
-            NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: trailingAnchor),
-            ])
+            let leading = view.leadingAnchor.constraint(equalTo: leadingAnchor)
+            let trailing = view.trailingAnchor.constraint(equalTo: trailingAnchor)
+            NSLayoutConstraint.activate([leading, trailing])
+            self.leading = leading
+            self.trailing = trailing
             // The bottom of what is placed: the bar's own, or that of the space its content is centred in.
             let edge: NSLayoutYAxisAnchor
             if fillsAbove {
@@ -127,16 +188,56 @@ struct KeyboardRidingBar<Content: View>: UIViewRepresentable {
                 edge.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.bottomAnchor, constant: -restingGap),
                 low,
             ])
+            notedBound = edge.constraint(lessThanOrEqualTo: bottomAnchor)
+        }
+
+        /// The bar held on the noted keyboard while the guide, with the keyboard up, has fallen to nothing (`noted`).
+        /// Otherwise the guide alone, which follows the keyboard frame by frame as a finger drags it down. Whether
+        /// anything changed, for laying out again with it.
+        private func holdOnNotedKeyboard() -> Bool {
+            guard let notedBound else { return false }
+            if let noted, let window, keyboardLayoutGuide.layoutFrame.width == 0 {
+                let top = convert(noted, from: window.screen.coordinateSpace).minY
+                let constant = top - bounds.height - raisedGap
+                let changed = !notedBound.isActive || abs(notedBound.constant - constant) > 0.5
+                notedBound.constant = constant
+                notedBound.isActive = true
+                return changed
+            } else if notedBound.isActive {
+                notedBound.isActive = false
+                return true
+            }
+            return false
         }
 
         override func layoutSubviews() {
+            placeAcrossSafeArea()
             fitHeight()
             super.layoutSubviews()
+            // The guide's frame as this layout left it: the bar laid out again at once if it has lost the keyboard.
+            if holdOnNotedKeyboard() { super.layoutSubviews() }
+        }
+
+        /// The bar across this view as far as it lies in the window's safe area, wherever SwiftUI has put it. Sides can
+        /// differ: on iPhone Duo's cover screen the status bar runs down the trailing side, and across the window's
+        /// whole width the bar ran under it, set off to the leading side by as much, its Review button cut in half
+        /// (iOS 27.1 simulator, 2026-10-31).
+        private func placeAcrossSafeArea() {
+            guard let window else { return }
+            var insets = window.safeAreaInsets
+            if reachesColumn {
+                if effectiveUserInterfaceLayoutDirection == .leftToRight { insets.right = 0 } else { insets.left = 0 }
+            }
+            let safe = convert(window.bounds.inset(by: insets), from: window)
+            let leadingInset = max(safe.minX, 0), trailingInset = min(safe.maxX - bounds.width, 0)
+            if abs((leading?.constant ?? 0) - leadingInset) > 0.5 { leading?.constant = leadingInset }
+            if abs((trailing?.constant ?? 0) - trailingInset) > 0.5 { trailing?.constant = trailingInset }
         }
 
         func fitHeight() {
             guard let hosting, bounds.width > 0 else { return }
-            let fitting = hosting.sizeThatFits(in: CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
+            let width = bounds.width - (leading?.constant ?? 0) + (trailing?.constant ?? 0)
+            let fitting = hosting.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
             if abs((height?.constant ?? 0) - fitting) > 0.5 { height?.constant = fitting }
         }
 

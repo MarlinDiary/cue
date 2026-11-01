@@ -1,0 +1,77 @@
+{
+  "identifier": "7C3E5F0A",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "0.99",
+      "familyShareable": false,
+      "internalID": "6820974770",
+      "localizations": [
+        {
+          "description": "Points for Cue’s AI: about 20 new words.",
+          "displayName": "20 Points",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "com.chenye.cue.points.20",
+      "referenceName": "20 Points",
+      "type": "Consumable"
+    },
+    {
+      "displayPrice": "1.99",
+      "familyShareable": false,
+      "internalID": "6820975736",
+      "localizations": [
+        {
+          "description": "Points for Cue’s AI: about 48 new words.",
+          "displayName": "48 Points",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "com.chenye.cue.points.48",
+      "referenceName": "48 Points",
+      "type": "Consumable"
+    },
+    {
+      "displayPrice": "4.99",
+      "familyShareable": false,
+      "internalID": "6820976727",
+      "localizations": [
+        {
+          "description": "Points for Cue’s AI: about 120 new words.",
+          "displayName": "120 Points",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "com.chenye.cue.points.120",
+      "referenceName": "120 Points",
+      "type": "Consumable"
+    },
+    {
+      "displayPrice": "9.99",
+      "familyShareable": false,
+      "internalID": "6820977232",
+      "localizations": [
+        {
+          "description": "Points for Cue’s AI: about 240 new words.",
+          "displayName": "240 Points",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "com.chenye.cue.points.240",
+      "referenceName": "240 Points",
+      "type": "Consumable"
+    }
+  ],
+  "settings": {
+    "_failTransactionsEnabled": false,
+    "_locale": "en_US",
+    "_storefront": "USA",
+    "_storeKitErrors": []
+  },
+  "subscriptionGroups": [],
+  "version": {
+    "major": 4,
+    "minor": 0
+  }
+}

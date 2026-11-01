@@ -32,6 +32,12 @@ struct CardShape: InsettableShape {
 /// One word on the wall: a 3:4 Liquid Glass card. Everything inside it is plain content, never more glass.
 struct WordCard: View {
     let word: Word
+    /// Whether its word's page stands beside the wall (iPhone Duo's inner screen): a fine line round it then, close on
+    /// its edge, in its picture's colour, the colour the page beside it lights up in (user, 2026-11-01: "描个边框，但是
+    /// 用对应的颜色去描这个边框，而且边框的话要贴合，要窄"; it had been its glass tinted with the colour).
+    var picked = false
+    /// Its picture's colour, found once it is picked.
+    @State private var pickedTint: Color?
     /// The title's frame while a new word is written, for the user's own words to rise into when the headword turns out
     /// to be them.
     @State private var titleFrame: CGRect = .zero
@@ -52,7 +58,20 @@ struct WordCard: View {
             // Plain glass: interactive glass lights up a glow under the finger, which reads as an odd oval mask
             // on a card this large. `CardPressStyle` gives the press feedback instead.
             .glassEffect(.regular, in: CardShape())
+            .overlay {
+                if picked {
+                    CardShape()
+                        .strokeBorder(pickedTint ?? Color.primary, lineWidth: 2)
+                        .transition(.opacity)
+                }
+            }
             .contentShape(CardShape())
+            .animation(.smooth(duration: 0.25), value: picked)
+            // Off the main thread, as the page finds the same colour.
+            .task(id: picked ? word.imageData : nil) {
+                guard picked, let data = word.imageData else { return }
+                pickedTint = await Task.detached(priority: .userInitiated) { PictureTint.color(for: data) }.value
+            }
     }
 
     private func content(scale s: CGFloat, size: CGSize) -> some View {
