@@ -8,16 +8,17 @@ import SwiftUI
 final class Illustrator {
     static let shared = Illustrator()
 
-    private(set) var drawing: Set<UUID> = []
+    // Each word's state is told only to what shows that word (`PerWord`), never to the whole wall.
+    @ObservationIgnored private(set) var drawing = PerWordSet()
     /// What each picture still to come shows in its place, typed out where it will be, and when the typing began. Both
     /// stay from the first try until the picture is in, however many tries that takes, so the words never leave or start
     /// over before it comes (user, 2026-10-07: "在图片出来之前，任何情况之下，这个波浪的文字都不能丢").
-    private(set) var ideas: [UUID: String] = [:]
-    private(set) var startedAt: [UUID: Date] = [:]
+    @ObservationIgnored private(set) var ideas = PerWord<String>()
+    @ObservationIgnored private(set) var startedAt = PerWord<Date>()
     /// When each picture arrived, and its subject's edge and colours, for the moment it comes up in place of the
     /// words, which lean into its shape and take its colours as they go; forgotten once that is over.
-    private(set) var finishedAt: [UUID: Date] = [:]
-    private(set) var traces: [UUID: Silhouette.Trace] = [:]
+    @ObservationIgnored private(set) var finishedAt = PerWord<Date>()
+    @ObservationIgnored private(set) var traces = PerWord<Silhouette.Trace>()
 
     private let log = Logger(subsystem: "com.chenye.cue", category: "drawing")
 
@@ -37,13 +38,18 @@ final class Illustrator {
     /// is asked for again once the app is back, up to twice. One that still doesn't come is drawn again when its page
     /// opens or the app starts.
     func draw(_ word: Word, idea: String? = nil) {
+        // Another device of the user's writing or drawing it: its picture comes from there (`WordWork`).
         guard AIAccess.isAvailable, let context = word.modelContext, let idea = idea ?? word.entry?.pictureIdea,
-              !drawing.contains(word.id) else { return }
+              !drawing.contains(word.id), !word.isWorkedOnElsewhere else { return }
         let id = word.id
         // The words come in now, unless they are in place already: a picture still owed from before keeps its words.
         begin(id, idea: idea, typing: word.imageData != nil || word.entry?.pictureIdea == nil)
+        word.startWork()
         Task {
-            defer { drawing.remove(id) }
+            defer {
+                drawing.remove(id)
+                WordWork.release(id, in: context)
+            }
             // The drawing goes on for a while if the user leaves the app.
             let keepAlive = KeepAlive("Drawing a picture")
             defer { keepAlive.end() }
@@ -52,11 +58,14 @@ final class Illustrator {
             while true {
                 do {
                     let data = try await ImageGenerator.illustration(idea: brief)
+                    // Its subject's shape and the picture itself made ready away from the main thread first: done there
+                    // as it arrived, decoding it whole twice held the screen still for 50 ms (measured 2026-12-16).
+                    let trace = await Self.prepare(data, for: id)
                     guard let word = Self.word(id, in: context) else { return }
                     word.imageData = data
                     if rewrites > 0 { keep(brief, for: word) }
                     try? context.save()
-                    arrived(id, picture: data)
+                    arrived(id, picture: data, trace: trace)
                     return
                 } catch let refusal as ImageGenerator.Refusal where rewrites < 2 {
                     log.notice("Turned down: \(brief, privacy: .public) — \(refusal.answer, privacy: .public)")
@@ -76,6 +85,9 @@ final class Illustrator {
                     retries += 1
                     await Self.untilActive()
                     try? await Task.sleep(for: .seconds(5 * retries))
+                    // Back after a while away: another device may have taken the picture up meanwhile.
+                    guard let word = Self.word(id, in: context), !word.isWorkedOnElsewhere else { return }
+                    word.startWork()
                 } catch {
                     stop(id, brief: rewrites > 0 ? brief : nil, in: context, after: error)
                     return
@@ -95,9 +107,25 @@ final class Illustrator {
 
     /// Returns once the app is in front again.
     private static func untilActive() async {
+        #if os(iOS)
         while UIApplication.shared.applicationState != .active {
             try? await Task.sleep(for: .seconds(1))
         }
+        #endif
+    }
+
+    /// A picture's subject traced (`Silhouette`) and, on the phone, the picture decoded for `PictureCache`, both away
+    /// from the main thread, for the moment it forms in place of its words.
+    private static func prepare(_ data: Data, for id: UUID) async -> Silhouette.Trace? {
+        #if os(iOS)
+        let (trace, image) = await Task.detached(priority: .userInitiated) {
+            (Silhouette.trace(data), UIImage(data: data)?.preparingForDisplay())
+        }.value
+        if let image { PictureCache.keep(image, data: data, for: id) }
+        return trace
+        #else
+        return await Task.detached(priority: .userInitiated) { Silhouette.trace(data) }.value
+        #endif
     }
 
     /// The word as it is now: it may have been deleted while its picture was being drawn.
@@ -136,9 +164,9 @@ final class Illustrator {
 
     /// Marks the picture's arrival, for the two seconds its coming up takes; then nothing more moves, and nothing
     /// waits in its place.
-    private func arrived(_ id: UUID, picture: Data) {
+    private func arrived(_ id: UUID, picture: Data, trace: Silhouette.Trace?) {
         finishedAt[id] = .now
-        traces[id] = Silhouette.trace(picture)
+        traces[id] = trace
         Task {
             try? await Task.sleep(for: .seconds(2.5))
             finishedAt[id] = nil
@@ -156,9 +184,10 @@ final class Illustrator {
         let id = word.id
         begin(id, idea: word.entry?.pictureIdea, typing: false)
         Task {
+            let trace = await Self.prepare(data, for: id)
             try? await Task.sleep(for: .seconds(max(time.timeIntervalSinceNow, 0)))
             drawing.remove(id)
-            arrived(id, picture: data)
+            arrived(id, picture: data, trace: trace)
         }
     }
 
@@ -175,8 +204,9 @@ final class Illustrator {
             ideas[id] = word.entry?.pictureIdea
             startedAt[id] = .now
             try? await Task.sleep(for: wait)
+            let trace = await Self.prepare(data, for: id)
             drawing.remove(id)
-            arrived(id, picture: data)
+            arrived(id, picture: data, trace: trace)
         }
     }
     #endif

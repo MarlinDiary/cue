@@ -27,6 +27,10 @@ final class Word {
     /// JSON-encoded `[WordNote]`: what the user asked about the word in its conversation and chose to keep on its page,
     /// each with the gist of its answer.
     var notesData: Data?
+    /// Which of the user's devices is writing the word's entry or drawing its picture (`ThisDevice.id`), and since when:
+    /// the others leave it to that one (`WordWork`). Nil when none is.
+    var workingDevice: String?
+    var workingSince: Date?
 
     init(text: String, entry: WordEntry? = nil, sentence: String = "", source: String = "", createdAt: Date = .now) {
         self.text = text

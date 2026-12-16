@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 
 /// Siri's cards are one template scaled to the column: type, padding and corner radius all grow with the card's
@@ -17,10 +18,27 @@ struct CardShape: InsettableShape {
     var insetAmount: CGFloat = 0
 
     func path(in rect: CGRect) -> Path {
+        // Every card on the wall is the same size, and SwiftUI asks each one's path several times (its glass, its touch
+        // area, its menu's lift): a continuous corner is costly to work out, so each size's is worked out once and
+        // moved into place.
+        let key = CardPathKey(width: rect.width, height: rect.height, inset: insetAmount)
+        if let path = Self.paths.withLock({ $0[key] }) { return path.offsetBy(dx: rect.minX, dy: rect.minY) }
         let radius = rect.width * CardMetrics.radiusRatio - insetAmount
-        return RoundedRectangle(cornerRadius: max(radius, 0), style: .continuous)
-            .path(in: rect.insetBy(dx: insetAmount, dy: insetAmount))
+        let path = RoundedRectangle(cornerRadius: max(radius, 0), style: .continuous)
+            .path(in: CGRect(origin: .zero, size: rect.size).insetBy(dx: insetAmount, dy: insetAmount))
+        Self.paths.withLock { paths in
+            if paths.count > 64 { paths.removeAll() }
+            paths[key] = path
+        }
+        return path.offsetBy(dx: rect.minX, dy: rect.minY)
     }
+
+    private struct CardPathKey: Hashable, Sendable {
+        let width, height, inset: CGFloat
+    }
+
+    /// Shapes are asked for their paths on whichever thread draws them, hence the lock.
+    private static let paths = OSAllocatedUnfairLock<[CardPathKey: Path]>(initialState: [:])
 
     func inset(by amount: CGFloat) -> CardShape {
         var shape = self
@@ -81,7 +99,7 @@ struct WordCard: View {
         let schedule = generation?.cardSchedule
         let title = generation.map { $0.headword ?? " " } ?? word.text
         let summary = generation.map(\.summary) ?? word.entry?.summary
-        let showsPicture = WordPicture.isShown(for: word)
+        let showsPicture = WordPicture.isShown(for: word, hasPicture: word.imageData != nil)
         let titleFont = Font.system(size: 24 * s, weight: .bold)
         let inner = CGSize(width: size.width - 40 * s, height: size.height - 40 * s)
         // The user's own words hold the card until the headword is in; when they are the headword, they stand in for
@@ -91,7 +109,8 @@ struct WordCard: View {
         // A long sentence takes up to four lines; a phrase two; a single word one, shrinking to fit.
         // Only a sentence too long for two lines is set on up to four, in English alone. A long phrase ("fish with
         // pickled mustard greens") keeps two lines, shrinking to fit, and its Chinese (user, 2026-10-07: it took four).
-        let longSentence = titleIsLong && EntryStyle.isSentence(title, summary: summary)
+        let couldBeSentence = EntryStyle.isSentence(title, summary: summary)
+        let longSentence = titleIsLong && couldBeSentence
         let titleLines = longSentence ? 4 : generation != nil || title.contains(" ") ? 2 : 1
         // No date: when a word was saved says little about it. The word leads, as on its page.
         return VStack(alignment: .leading, spacing: 0) {
@@ -145,13 +164,17 @@ struct WordCard: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(alignment: .topLeading) {
-            // The title at full size with no line limit, to tell a long sentence from one that fits its two lines.
-            let line = UIFont.systemFont(ofSize: 24 * s, weight: .bold).lineHeight
-            Text(title)
-                .font(titleFont)
-                .fixedSize(horizontal: false, vertical: true)
-                .hidden()
-                .onGeometryChange(for: Bool.self) { $0.size.height > 2.5 * line } action: { titleIsLong = $0 }
+            // The title at full size with no line limit, to tell a long sentence from one that fits its two lines; only
+            // for a title that could be a sentence, as laying out a second title for every card on the wall cost each
+            // one coming into sight.
+            if couldBeSentence {
+                let line = UIFont.systemFont(ofSize: 24 * s, weight: .bold).lineHeight
+                Text(title)
+                    .font(titleFont)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .hidden()
+                    .onGeometryChange(for: Bool.self) { $0.size.height > 2.5 * line } action: { titleIsLong = $0 }
+            }
         }
         .coordinateSpace(.named("card"))
         .overlay(alignment: .topLeading) {

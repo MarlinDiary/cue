@@ -1,4 +1,10 @@
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+#endif
 
 /// A picture's subject as the typed words see it when the picture takes their place: its outer edge, as points round
 /// it, and its colours, both in the unit square.

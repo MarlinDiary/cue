@@ -2,63 +2,6 @@ import SwiftUI
 import SwiftData
 import UIKit.UIGestureRecognizerSubclass
 
-/// Measurements taken from the Siri app on iOS 27. Margins and gaps stay fixed at every width;
-/// the cards between them scale (see `CardMetrics`).
-enum WallMetrics {
-    static let margin: CGFloat = 15
-    static let gap: CGFloat = 14.5
-    /// iOS 27's own bottom search field (Messages): 48 pt tall, 27.5 pt in from both sides and from the bottom of
-    /// the screen, so it is concentric with the display's corners.
-    static let barHeight: CGFloat = 48
-    static let barInset: CGFloat = 27.5
-    /// With the keyboard up the system field widens to 8 pt from the screen's sides, lining up with the keys,
-    /// and sits 8 pt above the keyboard (measured on the user's iPhone Air).
-    static let barInsetOverKeyboard: CGFloat = 8
-    /// While typing, Messages' search field shortens to make room for a 48 pt glass circle 12 pt to its right;
-    /// together they keep the bar's full length.
-    static let barSpacing: CGFloat = 12
-    /// The home indicator's room at the bottom of the screen, which the keyboard covers.
-    static let homeIndicator: CGFloat = 34
-    /// How far in from the screen's side the middle of the column of bars runs, where the system lays its bars down
-    /// the side (iPhone Duo): its buttons, its time and icons, measured at 417 pt across the cover screen's 466 and
-    /// 902 across the inner screen's 951. Not the middle of the safe area's inset there, which is 6 pt further out.
-    static let columnMiddle: CGFloat = 49
-    /// How far content stays from the column's side of the screen, against its usual margin on the other: up to the
-    /// safe area's edge there, 13 pt short of the column's buttons, as Settings' and Safari's content comes on iPhone
-    /// Duo's cover screen (to 382 pt of its 466, their own margin of 20 kept on the other side). With its margins the
-    /// same on both sides, the wall stood off the column by 28 pt and looked pushed over to the other side (user,
-    /// 2026-10-31: "方向变化之后…卡片所在的位置…是不是都要进行一些改变呢？").
-    static let towardColumn: CGFloat = 0
-    /// The widest a column of text runs, with room beside it on a wide screen (iPhone Duo's inner screen), so its lines
-    /// don't run on too long to read (user, 2026-10-31: "左右是不是要留白，以至于…一行的文字不会特别的长"): about the
-    /// readable width iPadOS keeps.
-    static let readableWidth: CGFloat = 640
-
-    /// How far in from the screen's sides a bottom bar sits, and how far above the bottom of the safe area, given
-    /// that bottom (`keyboard`: 34 pt with the keyboard down, the keyboard's top while it is up, moving with it).
-    /// Both change over the keyboard's last `barHeight` of travel, so a bar follows the keyboard exactly, into its
-    /// resting place as the keyboard lands and out of it as the keyboard sets off (measured in the simulator: the
-    /// safe area moves with the keyboard frame by frame, dragged keyboard and all).
-    static func barPlacement(keyboard: CGFloat) -> (side: CGFloat, bottom: CGFloat) {
-        // 0 at rest, 1 once the keyboard is more than a bar's height above the home indicator's 34 pt.
-        let raised = min(max((keyboard - 34) / barHeight, 0), 1)
-        return (barInset + (barInsetOverKeyboard - barInset) * raised,
-                barInset - 34 + (barInsetOverKeyboard - barInset + 34) * raised)
-    }
-}
-
-extension EnvironmentValues {
-    /// Whether the system lays its bars down the side of the screen, as on iPhone Duo's cover screen and on its inner
-    /// screen held open on its side: the buttons of our own bars then go there too, as the system's toolbar buttons
-    /// do, rather than float at the foot of the screen (user, 2026-10-31: "按照苹果的设计准则的话，是不是各种按钮的话它
-    /// 都应该放在右侧那一列").
-    @Entry var verticalBar = false
-    /// Whether a page is one of the app's tabs (iPhone Duo) rather than over the wall: no ✕ to close it then.
-    @Entry var asTab = false
-    /// Where the app has tabs: brings the field out over the wall, from Add a Word, which every tab shows over the tabs.
-    @Entry var addWord: (() -> Void)? = nil
-}
-
 /// Add a Word, over the tabs where the app has them (iPhone Duo): a button of its own, apart from them, as it does
 /// something rather than going somewhere (user, 2026-10-31: "加号应该是独立在整个tab之外的一个东西才对…放在这个tab的
 /// 上方，然后但是不跟tab连在一起"; at the end of the tabs, it read as a fourth of them).
@@ -92,20 +35,7 @@ private struct VerticalBarReader: ViewModifier {
 
 /// The wall of word cards, with one long input bar at the bottom that turns anything typed into a card.
 struct HomeView: View {
-    /// How the wall's cards are ordered, set in Settings (user, 2026-10-08: "这个排序的话…放在设置里面似乎更合理一些";
-    /// it was in the More menu, and went back to newest first at every launch).
-    enum Order: String, CaseIterable, Identifiable {
-        case newest, oldest, alphabetical
-        static let storageKey = "wallOrder"
-        var id: Self { self }
-        var title: LocalizedStringKey {
-            switch self {
-            case .newest: "Newest First"
-            case .oldest: "Oldest First"
-            case .alphabetical: "A to Z"
-            }
-        }
-    }
+    typealias Order = WallOrder
 
     @Environment(\.modelContext) private var context
     @Query(sort: \Word.createdAt, order: .reverse) private var words: [Word]
@@ -208,6 +138,8 @@ struct HomeView: View {
     @State private var adding = false
     /// Each Add a Word: the field takes the keyboard at each (`InputBar.summons`).
     @State private var summons = 0
+    /// Add a Word taken out of the bar beside a page for a moment, to be put back (`onChange(of: beside)`).
+    @State private var columnAddWithdrawn = false
     /// `summons` as the keyboard set off down: Add a Word tapped again as it went brings it back up, and the field stays.
     @State private var summonsAsKeyboardWent = 0
 
@@ -233,7 +165,6 @@ struct HomeView: View {
     }
 
     var body: some View {
-        let _ = WallLog.note("HomeView.body")
         let shown = visibleWords
         Group {
             if tabbed {
@@ -250,6 +181,26 @@ struct HomeView: View {
                         ChatView(topic: .wall)
                             .environment(\.asTab, true)
                             .environment(\.addWord, addWord)
+                    }
+                }
+                // With the tabs along the foot of the screen (iPhone Duo's inner screen held upright), Add a Word is a
+                // round glass button of its own beside them, apart from the tabs as it is over them down the side (user,
+                // 2026-10-31: "加号应该是独立在整个tab之外…不跟tab连在一起"): the ＋ each tab puts in its bottom bar
+                // stood hidden behind the tab bar there, and the app had no Add a Word at all (2026-12-16). As a
+                // search-role tab, the system set it inside the tabs' capsule at this width.
+                // Across the whole screen, measured from its edges: set on the button alone, ignoring the safe area
+                // kept it inside it, 33 pt above the tabs' middle.
+                .overlay {
+                    if !verticalBar, !adding, covering == nil {
+                        ZStack(alignment: .bottomTrailing) {
+                            Color.clear
+                            AddWordButton(action: addWord)
+                                .labelStyle(FootCircle())
+                                .padding(.trailing, WallMetrics.footCircleSide)
+                                .padding(.bottom, WallMetrics.footCircleBottom)
+                        }
+                        .ignoresSafeArea()
+                        .transition(.opacity)
                     }
                 }
             } else {
@@ -297,7 +248,8 @@ struct HomeView: View {
             ImageMaintenance.removeUnnamedPhotosOnce(in: context)
             // Every written card's headword gets its voice ahead of any tap (cards still waiting for AI show the
             // user's own words, which are not read).
-            Speech.shared.prepare(all: words.filter { $0.entry != nil && !$0.awaitsHeadword }.map(\.text))
+            // (By whether a card has an entry at all: decoding every card's entry to ask took 11 ms of the launch.)
+            Speech.shared.prepare(all: words.filter { $0.entryData != nil }.map(\.text))
             resumePending()
             await Points.shared.refresh()
             await debugLaunch()
@@ -340,7 +292,7 @@ struct HomeView: View {
                     // The column down the side is the page's, next to it: Add a Word goes there, over the tabs, and
                     // Close while the field is out.
                     .toolbar {
-                        if selection == nil {
+                        if selection == nil, !columnAddWithdrawn {
                             ToolbarItem(placement: .bottomBar) { AddWordButton(action: addWord) }
                         }
                     }
@@ -375,6 +327,7 @@ struct HomeView: View {
         .onChange(of: beside) { _, beside in
             var transaction = Transaction()
             transaction.disablesAnimations = true
+            let covered = covering != nil
             withTransaction(transaction) {
                 if beside {
                     if let id = reading.id { besideID = id }
@@ -382,6 +335,17 @@ struct HomeView: View {
                     covering = nil
                 } else if let id = besideID, let word = words.first(where: { $0.id == id }) {
                     openOverWall(word)
+                }
+            }
+            // A page that covered the inner screen held upright, put away as it is turned on its side: the column down
+            // the side came back without the page beside the wall's Add a Word, and laying the window out again didn't
+            // bring it (2026-12-16). Taken out of the bar and put back once the cover has gone, it is there.
+            if beside, covered {
+                Task {
+                    try? await Task.sleep(for: .seconds(0.6))
+                    columnAddWithdrawn = true
+                    try? await Task.sleep(for: .milliseconds(50))
+                    columnAddWithdrawn = false
                 }
             }
         }
@@ -481,7 +445,19 @@ struct HomeView: View {
 
     /// The layout the screen gives the app.
     private var screenLayout: Layout {
-        Layout(tabbed: verticalBar || widthClass == .regular, beside: widthClass == .regular)
+        // Beside the wall only with room for both: iPhone Duo's inner screen on its side (951 pt). Held upright it is
+        // 669 pt across, a regular width all the same, and a page beside the wall there had 329 pt, narrower than any
+        // iPhone's, the wall's cards smaller than a phone's: there the wall takes the screen, three cards a row, and a
+        // page covers it as on the cover screen, the way a split view keeps to one column on an iPad held upright.
+        let room = width > 0 ? width : Self.sceneWidth
+        return Layout(tabbed: verticalBar || widthClass == .regular,
+                      beside: widthClass == .regular && room >= WallMetrics.besideWidth)
+    }
+
+    /// The window's width before the words page has been measured, so the first frame is laid out as the rest will be.
+    private static var sceneWidth: CGFloat {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.effectiveGeometry.coordinateSpace.bounds.width }
+            .max() ?? 0
     }
 
     /// The screen's layout while the app is on it, and the one it last had there while it isn't. Gone to the background
@@ -648,9 +624,6 @@ struct HomeView: View {
                     wallScroll.carrier?.carryRelease(end: endWithoutKeyboardRoom(scrollView))
                 }
                 if keyboardGoing { giveUpKeyboardRoom() }
-            }
-            .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentOffset.y, $0.contentInsets.top, $0.contentInsets.bottom, $0.containerSize.height, $0.contentSize.height] } action: { _, v in
-                WallLog.note(String(format: "geo offset %.1f insets %.1f %.1f container %.1f content %.1f", v[0], v[1], v[2], v[3], v[4]))
             }
             // Dragged down into the keyboard, the wall takes the keyboard down with the finger, at its top too (user,
             // 2026-10-09: "卡片在顶部的时候，下滑的时候不跟手", when the keyboard waited there for the finger to let go).
@@ -1215,6 +1188,38 @@ struct HomeView: View {
             try? await Task.sleep(for: .seconds(delay > 0 ? delay : 2))
             Lexicographer.shared.rehearse(word, as: defaults.string(forKey: "rehearseAs"))
         }
+        // `-perfWatch <seconds>` measures frame pacing that long with nothing scripted (with `-rehearseEntry`, while
+        // a word is written); `-perfScroll <seconds>` flings through the wall and back that long (`PerfProbe`).
+        let watchSeconds = defaults.double(forKey: "perfWatch")
+        if watchSeconds > 0 { await PerfScript.watch(seconds: watchSeconds, label: "watch") }
+        let scrollSeconds = defaults.double(forKey: "perfScroll")
+        if scrollSeconds > 0 {
+            try? await Task.sleep(for: .seconds(3))
+            if let scrollView = wallScroll.view {
+                await PerfScript.scroll(scrollView, seconds: scrollSeconds, label: "wall scroll")
+            }
+        }
+        // `-perfOpen <n>` opens the first n cards' pages one after another and closes them, measuring frame pacing.
+        let opens = defaults.integer(forKey: "perfOpen")
+        if opens > 0 {
+            try? await Task.sleep(for: .seconds(3))
+            for word in visibleWords.prefix(opens) {
+                let opening = FrameMeter()
+                opening.start()
+                if beside { besideID = word.id } else { openOverWall(word) }
+                try? await Task.sleep(for: .seconds(0.7))
+                _ = opening.stop("open \(word.text)")
+                try? await Task.sleep(for: .seconds(0.9))
+                if !beside {
+                    let closing = FrameMeter()
+                    closing.start()
+                    if tabbed { covering = nil } else { path = [] }
+                    try? await Task.sleep(for: .seconds(0.7))
+                    _ = closing.stop("close \(word.text)")
+                }
+                try? await Task.sleep(for: .seconds(0.5))
+            }
+        }
         // `-insertWord <text>` puts a finished card on the wall under that name (a copy of the first finished word's
         // entry and picture), without asking AI anything now or on the next launch, to watch the wall make room.
         if let text = defaults.string(forKey: "insertWord"),
@@ -1343,7 +1348,13 @@ struct HomeView: View {
         for word in words where !(word.entry?.isFinal ?? false) {
             lexicographer.write(word)
         }
-        for word in words where word.imageData == nil {
+        // Asked of the store, which knows without opening a single picture: asked of each card, every picture on the wall
+        // was read from its file as the app started (36 ms of the main thread, and hundreds of megabytes read, for 376).
+        let unpictured = (try? context.fetch(FetchDescriptor<Word>(predicate: #Predicate { $0.imageData == nil }))) ?? []
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "perfLaunch") { print("PERF words owed a picture: \(unpictured.count)") }
+        #endif
+        for word in unpictured {
             Illustrator.shared.draw(word)
         }
     }
@@ -1487,21 +1498,6 @@ struct ZoomingCover<Content: View>: View {
         } else {
             content()
         }
-    }
-}
-
-/// A bar's button drawn by hand (`HomeView.besideBar`): its symbol in a glass circle the size of the system's bar buttons
-/// beside it on iPhone Duo's inner screen.
-struct BarCircle: LabelStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.icon
-            .font(.system(size: 17, weight: .medium))
-            .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
-            .frame(width: WallMetrics.barHeight, height: WallMetrics.barHeight)
-            .contentShape(.circle)
-            .glassEffect(.regular.interactive(), in: .circle)
     }
 }
 
@@ -1676,10 +1672,20 @@ struct CardGrid<Item: Identifiable, Content: View>: View {
 
     @State private var width: CGFloat = 0
 
-    private var cardWidth: CGFloat { max((width - spacing) / 2, 0) }
+    /// Cards a row: two on a phone, more where two would be larger than the largest iPhone's (iPhone Duo's inner screen
+    /// held upright, the wall alone across its 669 pt: two cards there were 312 pt each, nearly twice a phone's).
+    private var columns: Int { Self.columns(for: width, spacing: spacing) }
+
+    static func columns(for width: CGFloat, spacing: CGFloat) -> Int {
+        max(2, Int(((width + spacing) / (WallMetrics.widestCard + spacing)).rounded(.up)))
+    }
+
+    private var cardWidth: CGFloat {
+        max((width - spacing * CGFloat(columns - 1)) / CGFloat(columns), 0)
+    }
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: spacing), GridItem(.flexible())], spacing: spacing) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: columns), spacing: spacing) {
             ForEach(items) { item in
                 let gone = leaving.contains(item.id)
                 content(item, cardWidth, selection.map { $0.contains(item.id) })
@@ -1701,12 +1707,12 @@ struct CardGrid<Item: Identifiable, Content: View>: View {
         .animation(.smooth(duration: 0.5), value: items.map(\.id))
     }
 
-    /// The card under a point of the grid, or the nearest one: two columns of equal cards in rows `spacing` apart.
+    /// The card under a point of the grid, or the nearest one: columns of equal cards in rows `spacing` apart.
     private func index(at point: CGPoint) -> Int? {
         guard cardWidth > 0, !items.isEmpty else { return nil }
         let row = Int(((point.y + spacing / 2) / (cardWidth / CardMetrics.aspect + spacing)).rounded(.down))
-        let column = point.x < cardWidth + spacing / 2 ? 0 : 1
-        return min(max(row * 2 + column, 0), items.count - 1)
+        let column = min(max(Int(((point.x + spacing / 2) / (cardWidth + spacing)).rounded(.down)), 0), columns - 1)
+        return min(max(row * columns + column, 0), items.count - 1)
     }
 }
 

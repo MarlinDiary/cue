@@ -10,7 +10,7 @@ struct CueApp: App {
     /// 丢的吧？…做 iCloud 同步吧"). A store that doesn't open stops the app rather than being thrown away to start over,
     /// as it used to be when the words changed shape during development: it holds what the user has kept.
     private let container: ModelContainer = {
-        let schema = Schema([Word.self, Conversation.self, Voice.self])
+        let schema = Schema([Word.self, Conversation.self, Voice.self, ReviewDay.self])
         let configuration = ModelConfiguration(schema: schema, cloudKitDatabase: .private(CloudSync.container))
         do {
             return try ModelContainer(for: schema, configurations: configuration)
@@ -20,6 +20,8 @@ struct CueApp: App {
     }()
 
     init() {
+        // A key typed before keys were synced goes up to iCloud Keychain, for the user's other devices.
+        APIKeyStore.moveToICloudKeychain()
         Chats.shared.attach(container.mainContext)
         // The words' voices kept with them in iCloud, so a new phone has them without fetching them again.
         Speech.shared.attach(container.mainContext)

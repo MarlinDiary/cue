@@ -72,9 +72,11 @@ final class Dictation {
             return true
         }
         #endif
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .default)
         try session.setActive(true)
+        #endif
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,
             AVEncoderBitRateKey: 32_000,
@@ -83,7 +85,9 @@ final class Dictation {
         recorder.delegate = recorderDelegate
         recorder.isMeteringEnabled = true
         guard recorder.record(forDuration: Self.longest) else {
+            #if os(iOS)
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            #endif
             throw DictationError.couldNotRecord
         }
         self.recorder = recorder
@@ -106,7 +110,9 @@ final class Dictation {
         ended = nil
         owner = nil
         phase = .idle
+        #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
     }
 
     private func finish() async -> Result<String, Error> {
@@ -114,7 +120,9 @@ final class Dictation {
         recorder?.stop()
         recorder = nil
         ended = nil
+        #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
         phase = .transcribing
         let cancelled = cancellations
         var audioFile = Self.file

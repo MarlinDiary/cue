@@ -76,8 +76,13 @@ final class Speech {
     /// at once: every card's headword, at launch (user, 2026-10-06: "单词的提前获取/存储好吧"). Texts already kept
     /// cost nothing.
     func prepare(all texts: [String]) {
-        Task {
-            for text in texts { _ = await audio(for: text) }
+        Task(priority: .utility) {
+            // One at a time, letting anything else on the main thread go first between them: finding each voice in the
+            // store and writing it out ran unbroken through a whole wall as the app started.
+            for text in texts {
+                _ = await audio(for: text)
+                await Task.yield()
+            }
         }
     }
 
@@ -172,6 +177,7 @@ final class Speech {
     /// Ambient audio is silenced by the phone's silent mode and plays along with whatever else is playing; playback
     /// plays regardless, over other audio turned down.
     private func activateSession(unasked: Bool) {
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         if unasked {
             try? session.setCategory(.ambient)
@@ -179,6 +185,7 @@ final class Speech {
             try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         }
         try? session.setActive(true)
+        #endif
     }
 
     private func play(_ file: URL, unasked: Bool) -> Bool {

@@ -22,6 +22,7 @@ struct ChatView: View {
     @Environment(\.dismiss) private var dismiss
     /// As a tab (iPhone Duo): nothing to close.
     @Environment(\.asTab) private var asTab
+    @Environment(\.verticalBar) private var verticalBar
     @Environment(\.addWord) private var addWord
     @Query(sort: \Word.createdAt, order: .reverse) private var words: [Word]
     /// Whether the field has the keyboard (`ChatBar`'s focus, kept here).
@@ -71,6 +72,10 @@ struct ChatView: View {
     @State private var keyboardGoing = false
     /// The input bar's height: taller as a question runs on to more lines.
     @State private var barHeight = WallMetrics.barHeight
+    /// The screen the conversation has, keyboard aside: how tall, where its safe area begins at the top, and how far up
+    /// from the foot it ends (where a tab bar along the foot begins). Taken only with no keyboard on the screen
+    /// (`Screen`).
+    @State private var screen = Screen()
     /// The conversation's scroll view and what moving it with the keyboard needs, kept out of the view's state.
     @State private var scrolled = Scrolled()
     /// Whether a finger is dragging the conversation.
@@ -136,193 +141,215 @@ struct ChatView: View {
         // word's page keeps, for the notes answers offer.
         let wall = WallNow(keys: onWall, ids: messages.contains { $0.deck != nil } ? Set(words.map(\.id)) : [],
                            noted: Set(topicWord?.notes.map(\.id) ?? []))
-        // Read out here, around everything, without the keyboard: the screen, which doesn't change as the keyboard
-        // moves. The keyboard is `keyboardRoom`.
-        GeometryReader { screen in
-            // The room under the question last asked: the screen between the bars, keyboard and all. It grows and
-            // shrinks as the keyboard goes and comes, so the question stays where it is.
-            let room = screen.size.height + screen.safeAreaInsets.top - top - 2 * Self.margin - WallMetrics.barHeight
-                - Self.barBottom(keyboardRoom: roomKeyboard)
-            let _ = scrolled.note(room: kept ? room : nil, latest: latest)
-            let screenTop = screen.safeAreaInsets.top
-            NavigationStack {
-                ScrollView {
-                    if shown { transcript(messages, answering: answering, split: split, room: room, wall: wall) }
+        // The room under the question last asked: the screen between the bars, keyboard and all. It grows and shrinks
+        // as the keyboard goes and comes, so the question stays where it is.
+        let room = max(screen.height + screen.top - top - 2 * Self.margin - WallMetrics.barHeight
+                       - max(Self.barBottom(keyboardRoom: roomKeyboard), footFloor) + footShift, 0)
+        let _ = scrolled.note(room: kept ? room : nil, latest: latest)
+        let screenTop = screen.top
+        NavigationStack {
+            ScrollView {
+                if shown { transcript(messages, answering: answering, split: split, room: room, wall: wall) }
+            }
+            .contentMargins(.horizontal, Self.side, for: .scrollContent)
+            // Under the navigation bar in margins of its own, not the safe area: SwiftUI keeps a scroll view's
+            // insets to about 60% of its height by taking from its safe area, so with the room for the emoji keys
+            // (taller than the letters') it took the bar's 53 pt away, and the conversation went up under the bar
+            // by as much (iOS 27; on the phone the letters' room leaves it just under that).
+            .contentMargins(.top, top + Self.margin, for: .scrollContent)
+            .contentMargins(.top, top, for: .scrollIndicators)
+            .ignoresSafeArea(edges: .top)
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { inset in
+                // Where the navigation bar ends. While the keyboard is up SwiftUI takes from it, all of it with the emoji
+                // keys and a little more or less on every frame of a keyboard dragged down, and then only a larger
+                // value is the bar's own. Followed, each change laid the page out again, which changed it again, some
+                // sixty times in one frame (measured in the simulator, 2026-10-09): the conversation and the keyboard
+                // stopped under the finger for up to 180 ms on the phone, and the empty page's placeholder jumped
+                // (user's recording, 2026-10-09 20:24).
+                guard inset > screenTop + 30 else { return }
+                if !keyboardUp || inset > top { top = inset }
+            }
+            // The conversation's own room under its end: the home indicator's, the bar's, and the keyboard's while
+            // it is up, as the wall keeps its own (`BarRoom`). Left to SwiftUI, the conversation was laid out again
+            // on every frame of a keyboard dragged down by the finger, and the bar, on the screen's safe area,
+            // followed the keys on a curve of its own (user, 2026-10-09, after the wall had been made so: "aichat页面
+            // 还是不行").
+            .contentMargins(.bottom, Self.margin + bottomRoom, for: .scrollContent)
+            .contentMargins(.bottom, bottomRoom, for: .scrollIndicators)
+            .scrollPosition($position)
+            .scrollTargetBehavior(GlideTargetReader { scrolled.carrier })
+            // Growing, it keeps its place, so an answer is written on below what is being read. At its end with
+            // nothing being written, the conversation goes up and down with the keyboard and the bar, its end
+            // kept just over them, as a messenger's does, and so it does while the keyboard comes up; and it keeps
+            // the end in sight as it grows while it follows an answer down. Not while a finger is on it: moving
+            // under the finger, it shook. (Not `defaultScrollAnchor(.bottom, for: .initialOffset)` to open at the
+            // end: until the conversation was scrolled by hand, that kept its end in sight as it grew, so it
+            // followed the first answer down after all.) Not while the room kept under the question last asked
+            // holds more than the question and its answer: that room then grows and shrinks as the keyboard's does,
+            // so the conversation is to stay where it is.
+            .defaultScrollAnchor(!(kept && latest < room)
+                                     && (following || rising || (atEnd && !answering && !touched)) ? .bottom : .top,
+                                 for: .sizeChanges)
+            .onScrollGeometryChange(for: Ends.self) { geometry in
+                // In the content's own space: how far the conversation can scroll.
+                let end = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.height
+                return Ends(atEnd: geometry.contentOffset.y >= end - 10,
+                            far: end - geometry.contentOffset.y > geometry.visibleRect.height)
+            } action: { _, ends in
+                atEnd = ends.atEnd
+                farFromEnd = ends.far
+            }
+            .onScrollPhaseChange { old, phase in
+                WallLog.note("chat phase \(old) -> \(phase)")
+                #if DEBUG
+                // `-perfChatDrag YES`: each drag's frame pacing (`PerfProbe`).
+                if phase == .interacting, old != .interacting, UserDefaults.standard.bool(forKey: "perfChatDrag") {
+                    let meter = FrameMeter()
+                    meter.start()
+                    scrolled.meter = meter
                 }
-                .contentMargins(.horizontal, Self.side, for: .scrollContent)
-                // Under the navigation bar in margins of its own, not the safe area: SwiftUI keeps a scroll view's
-                // insets to about 60% of its height by taking from its safe area, so with the room for the emoji keys
-                // (taller than the letters') it took the bar's 53 pt away, and the conversation went up under the bar
-                // by as much (iOS 27; on the phone the letters' room leaves it just under that).
-                .contentMargins(.top, top + Self.margin, for: .scrollContent)
-                .contentMargins(.top, top, for: .scrollIndicators)
-                .ignoresSafeArea(edges: .top)
-                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { inset in
-                    // Where the navigation bar ends. While the keyboard is up SwiftUI takes from it, all of it with the emoji
-                    // keys and a little more or less on every frame of a keyboard dragged down, and then only a larger
-                    // value is the bar's own. Followed, each change laid the page out again, which changed it again, some
-                    // sixty times in one frame (measured in the simulator, 2026-10-09): the conversation and the keyboard
-                    // stopped under the finger for up to 180 ms on the phone, and the empty page's placeholder jumped
-                    // (user's recording, 2026-10-09 20:24).
-                    guard inset > screenTop + 30 else { return }
-                    if !keyboardUp || inset > top { top = inset }
+                if phase == .idle, let meter = scrolled.meter as? FrameMeter {
+                    _ = meter.stop("chat drag")
+                    scrolled.meter = nil
                 }
-                // The conversation's own room under its end: the home indicator's, the bar's, and the keyboard's while
-                // it is up, as the wall keeps its own (`BarRoom`). Left to SwiftUI, the conversation was laid out again
-                // on every frame of a keyboard dragged down by the finger, and the bar, on the screen's safe area,
-                // followed the keys on a curve of its own (user, 2026-10-09, after the wall had been made so: "aichat页面
-                // 还是不行").
-                .contentMargins(.bottom, Self.margin + bottomRoom, for: .scrollContent)
-                .contentMargins(.bottom, bottomRoom, for: .scrollIndicators)
-                .scrollPosition($position)
-                .scrollTargetBehavior(GlideTargetReader { scrolled.carrier })
-                // Growing, it keeps its place, so an answer is written on below what is being read. At its end with
-                // nothing being written, the conversation goes up and down with the keyboard and the bar, its end
-                // kept just over them, as a messenger's does, and so it does while the keyboard comes up; and it keeps
-                // the end in sight as it grows while it follows an answer down. Not while a finger is on it: moving
-                // under the finger, it shook. (Not `defaultScrollAnchor(.bottom, for: .initialOffset)` to open at the
-                // end: until the conversation was scrolled by hand, that kept its end in sight as it grew, so it
-                // followed the first answer down after all.) Not while the room kept under the question last asked
-                // holds more than the question and its answer: that room then grows and shrinks as the keyboard's does,
-                // so the conversation is to stay where it is.
-                .defaultScrollAnchor(!(kept && latest < room)
-                                         && (following || rising || (atEnd && !answering && !touched)) ? .bottom : .top,
-                                     for: .sizeChanges)
-                .onScrollGeometryChange(for: Ends.self) { geometry in
-                    // In the content's own space: how far the conversation can scroll.
-                    let end = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.height
-                    return Ends(atEnd: geometry.contentOffset.y >= end - 10,
-                                far: end - geometry.contentOffset.y > geometry.visibleRect.height)
-                } action: { _, ends in
-                    atEnd = ends.atEnd
-                    farFromEnd = ends.far
+                #endif
+                touched = phase == .tracking || phase == .interacting || phase == .decelerating
+                dragging = phase == .interacting
+                moving = phase != .idle
+                if phase == .interacting && old != .interacting {
+                    scrolled.carrier?.drop()
+                    // A finger on the conversation stops it following an answer down.
+                    following = false
                 }
-                .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentOffset.y, $0.contentInsets.bottom, $0.contentSize.height] } action: { _, v in
-                    WallLog.note(String(format: "chat geo offset %.1f bottom %.1f content %.1f", v[0], v[1], v[2]))
+                // Let go of as the keyboard goes down: on through the hold its putting away makes
+                // (`carryRelease`), to rest short of where the end will be without its room, or down with the
+                // keyboard to that end. Left where the finger lets go of it, as any scroll view is: sent back to its
+                // end as the finger let go, a drag from there that put the keyboard down sprang back up, in the
+                // middle of the text (user, 2026-10-09: "我们下滑…处于这个文字中段的时候…它怎么可能是一个这样的回弹效果
+                // 呢？这太诡异了").
+                if old == .interacting && phase != .interacting, let scrollView = scrolled.scrollView {
+                    scrolled.carrier?.carryRelease(end: end(of: scrollView, withKeyboardRoom: 0))
                 }
-                .onScrollPhaseChange { old, phase in
-                    WallLog.note("chat phase \(old) -> \(phase)")
-                    touched = phase == .tracking || phase == .interacting || phase == .decelerating
-                    dragging = phase == .interacting
-                    moving = phase != .idle
-                    if phase == .interacting && old != .interacting {
-                        scrolled.carrier?.drop()
-                        // A finger on the conversation stops it following an answer down.
-                        following = false
-                    }
-                    // Let go of as the keyboard goes down: on through the hold its putting away makes
-                    // (`carryRelease`), to rest short of where the end will be without its room, or down with the
-                    // keyboard to that end. Left where the finger lets go of it, as any scroll view is: sent back to its
-                    // end as the finger let go, a drag from there that put the keyboard down sprang back up, in the
-                    // middle of the text (user, 2026-10-09: "我们下滑…处于这个文字中段的时候…它怎么可能是一个这样的回弹效果
-                    // 呢？这太诡异了").
-                    if old == .interacting && phase != .interacting, let scrollView = scrolled.scrollView {
-                        scrolled.carrier?.carryRelease(end: end(of: scrollView, withKeyboardRoom: 0))
-                    }
-                    if keyboardGoing { giveUpKeyboardRoom() }
-                }
-                // The keyboard goes only when it is dragged down. A tap on the conversation put it down too, and so
-                // did the touch that stops a scroll, so it fell as the conversation was read (user, 2026-10-08: "我发生
-                // 滚动的行为，我这个键盘就会自动落下去。这也太敏感了吧").
-                .scrollDismissesKeyboard(.interactively)
-                // Fading out under the navigation bar as the wall and the word pages do (user, 2026-10-07: "我们正常页面的
-                // 那个虚化，它是有这种progressive blur的这种效果的…这边的这个滚动它就没这个效果"). Under the input bar, as
-                // under theirs, the conversation runs on behind the glass: a fade there is drawn by the scroll view where
-                // its room ends, which can't follow a keyboard dragged down by the finger.
-                .scrollEdgeEffectStyle(.soft, for: .top)
-                // With nothing said yet, the empty conversation, as the empty wall shows itself (user, 2026-10-08:
-                // "在没有内容的时候，它也应该有一个这个空白的这个占位，placeholder"), its name and symbol only: a line under
-                // them on what to ask was too much ("占位的内容太多"). Over the conversation, between the bars and over the
-                // keyboard; nothing in it to ask (suggestions were turned down: "不要有这些…提示").
-                // Centred over the bar and the keyboard, and carried with them as the keyboard moves (`fillsAbove`):
-                // centred in the conversation's room, it jumped by half the keyboard in a single frame as the room came
-                // in.
-                .overlay {
-                    if messages.isEmpty {
-                        KeyboardRidingBar(restingGap: WallMetrics.barInset - WallMetrics.homeIndicator
-                                              + WallMetrics.barHeight + Self.margin,
-                                          raisedGap: WallMetrics.barInsetOverKeyboard + WallMetrics.barHeight + Self.margin,
-                                          fillsAbove: true, top: top + Self.margin) {
-                            ContentUnavailableView("No Questions Yet", systemImage: "sparkle")
-                        }
-                        .ignoresSafeArea()
-                        // Faded, not blurred in, as the empty wall is: around the container, `.blurReplace` or
-                        // `.allowsHitTesting(false)` (it lets every touch through anyway) left its keyboard guide off the
-                        // keyboard, so after a conversation was deleted the placeholder came in 57 pt low and jumped up
-                        // as the transition ended (measured in the simulator, 2026-10-09).
-                        .transition(.opacity)
-                    }
-                }
-                .animation(.smooth(duration: 0.5), value: messages.isEmpty)
-                // An answer being written is followed down once the field takes the focus.
-                .onChange(of: focused) { _, focused in
-                    guard focused else { return }
-                    if answering { following = true }
-                    rising = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(0.6))
-                        rising = false
-                    }
-                }
-                // The keyboard coming up brings the end of the conversation up over it, wherever it was scrolled to,
-                // going up with the keyboard, on its own curve (user, 2026-10-08: "键盘重新打开不在内容最下面，不好";
-                // then "我升起的时候，它要过一会儿它才能…把正文的最底下交给我": the conversation set off after the
-                // keyboard, on a slower curve of its own). The room comes in at once, under the keyboard before it has
-                // moved, and the conversation goes to where its end will be with it, in the keyboard's own animation:
-                // scrolled by SwiftUI, it stood still while the keyboard's coming held the main thread, then jumped.
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification),
-                           perform: keyboardWillShow)
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification),
-                           perform: keyboardWillHide)
-                // No room at the bottom but the conversation's own: SwiftUI's, the home indicator's included, changed as
-                // a dragged keyboard neared the bottom, and threw a conversation pulled past its top back up.
-                .ignoresSafeArea(edges: .bottom)
-                // The bar rides the keyboard itself (`KeyboardRidingBar`), as the wall's does.
-                .overlay {
-                    KeyboardRidingBar(restingGap: WallMetrics.barInset - WallMetrics.homeIndicator,
-                                      raisedGap: WallMetrics.barInsetOverKeyboard,
-                                      onTouch: { scrolled.carrier?.carry() }) {
-                        ChatBar(text: draft, answering: answering, focused: $focused, height: $barHeight,
-                                onSend: { send(draft.wrappedValue) }, onStop: { chats.stop(key) })
-                            // As wide as the conversation above it, on a wide screen.
-                            .frame(maxWidth: WallMetrics.readableWidth + 2 * WallMetrics.barInset)
-                            .frame(maxWidth: .infinity)
+                if keyboardGoing { giveUpKeyboardRoom() }
+            }
+            // The keyboard goes only when it is dragged down. A tap on the conversation put it down too, and so
+            // did the touch that stops a scroll, so it fell as the conversation was read (user, 2026-10-08: "我发生
+            // 滚动的行为，我这个键盘就会自动落下去。这也太敏感了吧").
+            .scrollDismissesKeyboard(.interactively)
+            // Fading out under the navigation bar as the wall and the word pages do (user, 2026-10-07: "我们正常页面的
+            // 那个虚化，它是有这种progressive blur的这种效果的…这边的这个滚动它就没这个效果"). Under the input bar, as
+            // under theirs, the conversation runs on behind the glass: a fade there is drawn by the scroll view where
+            // its room ends, which can't follow a keyboard dragged down by the finger.
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            // With nothing said yet, the empty conversation, as the empty wall shows itself (user, 2026-10-08:
+            // "在没有内容的时候，它也应该有一个这个空白的这个占位，placeholder"), its name and symbol only: a line under
+            // them on what to ask was too much ("占位的内容太多"). Over the conversation, between the bars and over the
+            // keyboard; nothing in it to ask (suggestions were turned down: "不要有这些…提示").
+            // Centred over the bar and the keyboard, and carried with them as the keyboard moves (`fillsAbove`):
+            // centred in the conversation's room, it jumped by half the keyboard in a single frame as the room came
+            // in.
+            .overlay {
+                if messages.isEmpty {
+                    KeyboardRidingBar(restingGap: restingGap + WallMetrics.barHeight + Self.margin,
+                                      raisedGap: WallMetrics.barInsetOverKeyboard + WallMetrics.barHeight + Self.margin,
+                                      fillsAbove: true, top: top + Self.margin) {
+                        ContentUnavailableView("No Questions Yet", systemImage: "sparkle")
                     }
                     .ignoresSafeArea()
+                    // Faded, not blurred in, as the empty wall is: around the container, `.blurReplace` or
+                    // `.allowsHitTesting(false)` (it lets every touch through anyway) left its keyboard guide off the
+                    // keyboard, so after a conversation was deleted the placeholder came in 57 pt low and jumped up
+                    // as the transition ended (measured in the simulator, 2026-10-09).
+                    .transition(.opacity)
                 }
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                // The wall's conversation shows no title, which only said again what was tapped to come here (user,
-                // 2026-11-01: "左上角有个那个 Ask AI 的标题，我觉得不需要"); a word's keeps the word. Still there for VoiceOver.
-                .toolbar(removing: topicWord == nil ? .title : nil)
-                .toolbar {
-                    if !asTab {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button(role: .close) { dismiss() }
+            }
+            .animation(.smooth(duration: 0.5), value: messages.isEmpty)
+            // An answer being written is followed down once the field takes the focus.
+            .onChange(of: focused) { _, focused in
+                guard focused else { return }
+                if answering { following = true }
+                rising = true
+                Task {
+                    try? await Task.sleep(for: .seconds(0.6))
+                    rising = false
+                }
+            }
+            // The keyboard coming up brings the end of the conversation up over it, wherever it was scrolled to,
+            // going up with the keyboard, on its own curve (user, 2026-10-08: "键盘重新打开不在内容最下面，不好";
+            // then "我升起的时候，它要过一会儿它才能…把正文的最底下交给我": the conversation set off after the
+            // keyboard, on a slower curve of its own). The room comes in at once, under the keyboard before it has
+            // moved, and the conversation goes to where its end will be with it, in the keyboard's own animation:
+            // scrolled by SwiftUI, it stood still while the keyboard's coming held the main thread, then jumped.
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification),
+                       perform: keyboardWillShow)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification),
+                       perform: keyboardWillHide)
+            // No room at the bottom but the conversation's own: SwiftUI's, the home indicator's included, changed as
+            // a dragged keyboard neared the bottom, and threw a conversation pulled past its top back up.
+            .ignoresSafeArea(edges: .bottom)
+            // The bar rides the keyboard itself (`KeyboardRidingBar`), as the wall's does.
+            .overlay {
+                KeyboardRidingBar(restingGap: restingGap,
+                                  raisedGap: WallMetrics.barInsetOverKeyboard,
+                                  onTouch: { scrolled.carrier?.carry() }) {
+                    ChatBar(text: draft, answering: answering, focused: $focused, height: $barHeight,
+                            onSend: { send(draft.wrappedValue) }, onStop: { chats.stop(key) })
+                        // As wide as the conversation above it, on a wide screen.
+                        .frame(maxWidth: WallMetrics.readableWidth + 2 * WallMetrics.barInset)
+                        .frame(maxWidth: .infinity)
+                }
+                .ignoresSafeArea()
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            // The wall's conversation shows no title, which only said again what was tapped to come here (user,
+            // 2026-11-01: "左上角有个那个 Ask AI 的标题，我觉得不需要"); a word's keeps the word. Still there for VoiceOver.
+            .toolbar(removing: topicWord == nil ? .title : nil)
+            .toolbar {
+                if !asTab {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(role: .close) { dismiss() }
+                    }
+                }
+                if let addWord {
+                    ToolbarItem(placement: .bottomBar) { AddWordButton(action: addWord) }
+                }
+                // Delete, for the whole conversation (user, 2026-10-08: "为什么要弄个这个写字的按钮？…还不如弄个删除呢。
+                // 代表删除当时、当前聊天的一切"; a pen and paper, for starting a new chat, read as writing
+                // something). Always there, and greyed out with nothing to delete ("在无法删除的时候，那个删除按钮
+                // 应该还存在，只是无法点击而已"). It asks first, as deleting several cards does, the button opening
+                // into the question as Photos' does.
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Delete Conversation", systemImage: "trash") { confirmingDelete = true }
+                        .disabled(messages.isEmpty || vanishing != nil)
+                        .confirmationDialog("Delete Conversation", isPresented: $confirmingDelete,
+                                            titleVisibility: .hidden) {
+                            Button("Delete Conversation", role: .destructive, action: vanish)
+                        } message: {
+                            Text("This conversation will be deleted.")
                         }
-                    }
-                    if let addWord {
-                        ToolbarItem(placement: .bottomBar) { AddWordButton(action: addWord) }
-                    }
-                    // Delete, for the whole conversation (user, 2026-10-08: "为什么要弄个这个写字的按钮？…还不如弄个删除呢。
-                    // 代表删除当时、当前聊天的一切"; a pen and paper, for starting a new chat, read as writing
-                    // something). Always there, and greyed out with nothing to delete ("在无法删除的时候，那个删除按钮
-                    // 应该还存在，只是无法点击而已"). It asks first, as deleting several cards does, the button opening
-                    // into the question as Photos' does.
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Delete Conversation", systemImage: "trash") { confirmingDelete = true }
-                            .disabled(messages.isEmpty || vanishing != nil)
-                            .confirmationDialog("Delete Conversation", isPresented: $confirmingDelete,
-                                                titleVisibility: .hidden) {
-                                Button("Delete Conversation", role: .destructive, action: vanish)
-                            } message: {
-                                Text("This conversation will be deleted.")
-                            }
-                    }
                 }
             }
         }
+        // The screen, read inside the room the keyboard is kept out of, and taken only with no keyboard on the screen
+        // (user, 2026-12-16, of a keyboard dragged down: "把这个输入窗拿弄出来，然后往下滑，试图去掉这个输入框的时候…是卡的").
+        // Read by a GeometryReader around the conversation, every message and its capsules were made and laid out again
+        // on every frame of a keyboard dragged down, the reader's values the same each time (measured in the simulator:
+        // 25 times in one drag, frames of 55–65 ms); read outside that room, the keyboard was part of it, and the
+        // conversation was laid out again for that as well (frames of up to 170 ms); and inside it, it still dips for a
+        // few frames as the keys come down past the tab bar.
+        .onGeometryChange(for: Screen.self) { geometry in
+            Screen(height: geometry.size.height, top: geometry.safeAreaInsets.top,
+                   bottom: geometry.safeAreaInsets.bottom)
+        } action: { measured in
+            scrolled.screen = measured
+            if !scrolled.keyboardShown { screen = measured }
+        }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            scrolled.keyboardShown = false
+            if let measured = scrolled.screen, measured != screen { screen = measured }
+        }
         // The caret in the text's own colour, never the system's blue.
         .tint(.primary)
         // A deck an answer handed over, reviewed on its own, coming up as review does from the wall's Review button. Not
@@ -369,6 +396,17 @@ struct ChatView: View {
             }
             // `-reoffer YES`: what each answer offers asked again, with the prompt as it is now (`Chats.reoffer`).
             if UserDefaults.standard.bool(forKey: "reoffer") { chats.reoffer(in: key, saved: words.map(\.text)) }
+            // `-perfChatScroll <seconds>`: the conversation flung up and down that long, its frame pacing measured
+            // (`PerfProbe`).
+            let seconds = UserDefaults.standard.double(forKey: "perfChatScroll")
+            if seconds > 0 {
+                Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    if let scrollView = scrolled.scrollView {
+                        await PerfScript.scroll(scrollView, seconds: seconds, speed: 1600, label: "chat scroll")
+                    }
+                }
+            }
             #endif
             // Opened again while an answer is being written: its question back at the top, the answer going on
             // under it, as it was left. The end first, then the question.
@@ -474,6 +512,7 @@ struct ChatView: View {
     private func keyboardWillShow(_ note: Notification) {
         let room = max((UIWindow.shown?.keyboardHeight(note) ?? 0) - WallMetrics.homeIndicator, 0)
         let coming = !keyboardUp
+        scrolled.keyboardShown = true
         keyboardUp = true
         keyboardGoing = false
         if coming, let scrollView = scrolled.scrollView {
@@ -557,7 +596,8 @@ struct ChatView: View {
     /// other, as far as that room stands below the question's answer. Never above its top: a conversation shorter than
     /// the screen has its end there (sent above it, on the phone, it was thrown 300 pt down and back up).
     private func end(of scrollView: UIScrollView, withKeyboardRoom room: CGFloat) -> CGFloat {
-        let change = Self.barBottom(keyboardRoom: room) - Self.barBottom(keyboardRoom: keyboardRoom)
+        let change = max(Self.barBottom(keyboardRoom: room), footFloor)
+            - max(Self.barBottom(keyboardRoom: keyboardRoom), footFloor)
         var end = scrollView.end + change
         if let kept = scrolled.room {
             end += max(scrolled.latest, kept - change) - max(scrolled.latest, kept)
@@ -589,7 +629,29 @@ struct ChatView: View {
 
     /// How far above the home indicator's room the bar's bottom stands, the keyboard's room counted: 8 pt above the keys,
     /// or with the keyboard away, below that room's top (the bar reaches into it, as the system's field does).
-    private var barBottom: CGFloat { Self.barBottom(keyboardRoom: keyboardRoom) }
+    private var barBottom: CGFloat { max(Self.barBottom(keyboardRoom: keyboardRoom), footFloor) }
+
+    /// Whether the tabs run along the foot of the screen (iPhone Duo's inner screen held upright): the bar then rests
+    /// over them, `overTabBar` above, rather than down in the home indicator's room, where it stood on the tab bar's
+    /// edge, the last answer's words under it.
+    private var tabBarAlongFoot: Bool { asTab && !verticalBar }
+
+    /// Where the bar rests with the keyboard away, from the bottom of the safe area (a tab bar's top, where one runs
+    /// along the foot).
+    private var restingGap: CGFloat {
+        tabBarAlongFoot ? Self.overTabBar : WallMetrics.barInset - WallMetrics.homeIndicator
+    }
+
+    /// The lowest the bar's bottom comes, above the home indicator's room: over a tab bar along the foot; anywhere
+    /// otherwise.
+    private var footFloor: CGFloat {
+        tabBarAlongFoot ? screen.bottom + Self.overTabBar - WallMetrics.homeIndicator : -.infinity
+    }
+
+    /// How much higher the safe area ends than the home indicator's room, where a tab bar runs along the foot.
+    private var footShift: CGFloat { tabBarAlongFoot ? screen.bottom - WallMetrics.homeIndicator : 0 }
+
+    private static let overTabBar: CGFloat = 10
 
     /// The room under the conversation: the home indicator's, the bar's, and the keyboard's while it is up.
     private var bottomRoom: CGFloat { WallMetrics.homeIndicator + barBottom + barHeight }
@@ -632,6 +694,13 @@ struct ChatView: View {
 
         var room: CGFloat?
         var latest: CGFloat = 0
+        /// Whether a keyboard is on the screen, from its coming until it has gone, and the screen as last measured
+        /// (`screen`), kept while it was.
+        var keyboardShown = false
+        var screen: Screen?
+        #if DEBUG
+        var meter: AnyObject?
+        #endif
 
         func note(room: CGFloat?, latest: CGFloat) {
             self.room = room
@@ -646,6 +715,14 @@ struct ChatView: View {
         var keys: Set<String>
         var ids: Set<UUID>
         var noted: Set<UUID>
+    }
+
+    /// The screen the conversation has, keyboard aside: how tall, and how far in from the top and the foot its safe
+    /// area begins.
+    nonisolated struct Screen: Equatable, Sendable {
+        var height: CGFloat = 0
+        var top: CGFloat = 0
+        var bottom: CGFloat = WallMetrics.homeIndicator
     }
 
     /// Where the conversation is scrolled to, as `onScrollGeometryChange` reports it.
@@ -705,7 +782,7 @@ struct ChatView: View {
                     }
                     if let offers = message.offers, !writing, keepOnWall != nil {
                         Unfolding(since: chats.offeredAt[message.id]) {
-                            OfferCapsules(offers: offers, onWall: wall.keys, onKeep: keep)
+                            OfferCapsules(offers: offers, onWall: Self.kept(offers, among: wall.keys), onKeep: keep)
                                 .padding(.top, message.note == nil ? Self.offerGap : Self.capsuleGap)
                         }
                     }
@@ -762,7 +839,7 @@ struct ChatView: View {
                             .opacity(after)
                     }
                     if let offers = message.offers, keepOnWall != nil {
-                        OfferCapsules(offers: offers, onWall: wall.keys, onKeep: { _ in })
+                        OfferCapsules(offers: offers, onWall: Self.kept(offers, among: wall.keys), onKeep: { _ in })
                             .padding(.top, message.note == nil ? Self.offerGap : Self.capsuleGap)
                             .opacity(after)
                     }
@@ -842,9 +919,36 @@ struct ChatView: View {
         try? modelContext.save()
     }
 
-    /// The wall's words and what was typed for them, as compared (`EntryStyle.key`).
-    private var wallKeys: Set<String> {
-        Set(words.flatMap { [$0.text, $0.request].compactMap { $0 }.map(EntryStyle.key) })
+    /// The wall's words and what was typed for them, as compared (`EntryStyle.key`): made again only when they change.
+    private var wallKeys: Set<String> { wallKeyCache.keys(for: words) }
+
+    /// Of the words an answer offers, those on the wall: each row of capsules is given these few, not the whole wall.
+    /// Given the wall's every word, each row compared its hundreds with the last ones every time the conversation was
+    /// drawn again, as a scroll began and as it stopped: 50 to 70 ms each time, with a score of rows (measured
+    /// 2026-12-16; user: "聊天页面上下滑的时候，还是有一点卡卡的感觉").
+    private static func kept(_ offers: [Chat.Offer], among keys: Set<String>) -> Set<String> {
+        Set(offers.map { EntryStyle.key($0.word) }.filter(keys.contains))
+    }
+
+    @State private var wallKeyCache = WallKeyCache()
+
+    private final class WallKeyCache {
+        private var signature: Int?
+        private var keys: Set<String> = []
+
+        func keys(for words: [Word]) -> Set<String> {
+            var hasher = Hasher()
+            for word in words {
+                hasher.combine(word.text)
+                hasher.combine(word.request)
+            }
+            let signature = hasher.finalize()
+            if signature != self.signature {
+                keys = Set(words.flatMap { [$0.text, $0.request].compactMap { $0 }.map(EntryStyle.key) })
+                self.signature = signature
+            }
+            return keys
+        }
     }
 
     #if DEBUG
@@ -1169,3 +1273,4 @@ private struct ChatBar: View {
         .accessibilityLabel(answering ? "Stop" : "Send")
     }
 }
+

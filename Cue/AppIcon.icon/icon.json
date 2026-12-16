@@ -1,10 +1,4 @@
 {
-  "fill": {
-    "linear-gradient": [
-      "display-p3:0.30196,0.32157,0.40000,1.00000",
-      "display-p3:0.09020,0.10196,0.12941,1.00000"
-    ]
-  },
   "groups": [
     {
       "name": "Card 1",
@@ -15,7 +9,7 @@
           "fill": {
             "linear-gradient": [
               "display-p3:1.00000,1.00000,1.00000,1.00000",
-              "display-p3:0.90196,0.90588,0.91765,1.00000"
+              "display-p3:0.94118,0.94902,0.94510,1.00000"
             ]
           }
         }
@@ -27,7 +21,7 @@
       "specular": true,
       "translucency": {
         "enabled": true,
-        "value": 0.6
+        "value": 0.7
       },
       "blur-material": 0.15
     },
@@ -39,8 +33,8 @@
           "name": "Card 2",
           "fill": {
             "linear-gradient": [
-              "display-p3:0.73333,0.74118,0.77255,1.00000",
-              "display-p3:0.65098,0.65882,0.69804,1.00000"
+              "display-p3:0.81569,0.83922,0.82353,1.00000",
+              "display-p3:0.75686,0.79216,0.76471,1.00000"
             ]
           }
         }
@@ -52,7 +46,7 @@
       "specular": true,
       "translucency": {
         "enabled": true,
-        "value": 0.6
+        "value": 0.7
       },
       "blur-material": 0.15
     },
@@ -64,8 +58,8 @@
           "name": "Card 3",
           "fill": {
             "linear-gradient": [
-              "display-p3:0.47059,0.47843,0.49412,1.00000",
-              "display-p3:0.36471,0.37255,0.39216,1.00000"
+              "display-p3:0.63922,0.69020,0.65490,1.00000",
+              "display-p3:0.56863,0.63137,0.58824,1.00000"
             ]
           }
         }
@@ -77,7 +71,7 @@
       "specular": true,
       "translucency": {
         "enabled": true,
-        "value": 0.6
+        "value": 0.7
       },
       "blur-material": 0.15
     }
@@ -87,5 +81,24 @@
       "watchOS"
     ],
     "squares": "shared"
-  }
+  },
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "display-p3:0.49412,0.58039,0.51373,1.00000",
+          "display-p3:0.20000,0.25882,0.22745,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "display-p3:0.22353,0.26275,0.23137,1.00000",
+          "display-p3:0.10196,0.12941,0.11373,1.00000"
+        ]
+      }
+    }
+  ]
 }

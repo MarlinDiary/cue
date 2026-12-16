@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Settings, opened from the More menu on the wall: how the wall's cards are ordered, and how the app reaches AI:
-/// with points, or with the user's own OpenAI API key.
+/// Settings, opened from the More menu on the wall: how the wall's cards are ordered, the app icon, and how the app
+/// reaches AI: with points, or with the user's own OpenAI API key.
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var key = APIKeyStore.openAIKey ?? ""
@@ -18,6 +18,7 @@ struct SettingsView: View {
                     .pickerStyle(.inline)
                     .labelsHidden()
                 }
+                AppIconRow()
                 Section {
                     Picker("AI", selection: $access) {
                         Text("Points").tag(AIAccess.Mode.points)
@@ -44,7 +45,7 @@ struct SettingsView: View {
                     } header: {
                         Text("OpenAI API Key")
                     } footer: {
-                        Text("It’s kept in this device’s keychain and only sent to OpenAI.")
+                        Text("It’s kept in your iCloud Keychain, so your other devices have it too, and only sent to OpenAI.")
                     }
                     if !key.isEmpty {
                         Section {

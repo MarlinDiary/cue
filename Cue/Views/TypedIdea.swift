@@ -44,11 +44,19 @@ extension TypedIdea {
     /// breaks them into exactly the card's lines: left to itself, the larger size takes letterforms 6% narrower and
     /// fits more on a line.
     static func font(size: CGFloat) -> UIFont {
+        #if os(macOS)
+        let system = NSFont.systemFont(ofSize: size).fontDescriptor
+        let serif = system.withDesign(.serif) ?? system
+        let descriptor = serif.withSymbolicTraits(.italic)
+            .addingAttributes([NSFontDescriptor.AttributeName(rawValue: kCTFontOpticalSizeAttribute as String): 12.5])
+        return NSFont(descriptor: descriptor, size: size) ?? .systemFont(ofSize: size)
+        #else
         let system = UIFont.systemFont(ofSize: size).fontDescriptor
         let serif = system.withDesign(.serif) ?? system
         let descriptor = (serif.withSymbolicTraits(.traitItalic) ?? serif)
             .addingAttributes([UIFontDescriptor.AttributeName(rawValue: kCTFontOpticalSizeAttribute as String): 12.5])
         return UIFont(descriptor: descriptor, size: size)
+        #endif
     }
 }
 

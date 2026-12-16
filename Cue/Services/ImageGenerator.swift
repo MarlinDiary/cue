@@ -1,5 +1,11 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+#endif
 import ImageIO
 import UniformTypeIdentifiers
 

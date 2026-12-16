@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 
 /// A word's picture, and in its place while it is being drawn, the description it is drawn from, typed out; when the
@@ -19,17 +20,19 @@ struct WordPicture: View {
     @State private var textFrame: CGRect = .zero
     @State private var roomSize: CGSize = .zero
 
-    /// Whether there is a picture to show, or one on its way, so a card or page keeps room for it.
-    static func isShown(for word: Word) -> Bool {
-        word.imageData != nil || isComing(for: word)
+    /// Whether there is a picture to show, or one on its way, so a card or page keeps room for it. `hasPicture`: whether
+    /// the word has one, when the caller has already looked (reading the picture reads its file).
+    static func isShown(for word: Word, hasPicture: Bool? = nil) -> Bool {
+        let has = hasPicture ?? (word.imageData != nil)
+        return has || isComing(for: word, hasPicture: has)
     }
 
     /// A picture is on its way while it is being drawn, while the entry that will describe it is being written, and from
     /// then until it is in: one that didn't come is drawn again, its words waiting in its place meanwhile (user,
     /// 2026-10-07: "在图片出来之前，任何情况之下，这个波浪的文字都不能丢").
-    static func isComing(for word: Word) -> Bool {
+    static func isComing(for word: Word, hasPicture: Bool? = nil) -> Bool {
         if Illustrator.shared.isDrawing(word) { return true }
-        guard word.imageData == nil, AIAccess.isAvailable else { return false }
+        guard !(hasPicture ?? (word.imageData != nil)), AIAccess.isAvailable else { return false }
         return Lexicographer.shared.isWriting(word) || Illustrator.shared.idea(for: word) != nil
             || word.entry?.pictureIdea != nil
     }
@@ -40,7 +43,20 @@ struct WordPicture: View {
     }
 
     var body: some View {
-        let picture = Self.showsPicture(for: word) ? PictureCache.image(for: word) : nil
+        // A picture in place with nothing coming in, as almost every card's is: just the picture, decoded away from the
+        // main thread at the size it is shown (a wall flung through decoded every one of them whole, on the main thread,
+        // inside a mask and a blur that showed nothing by then: 2026-12-16, 53 ms of missed frames a second).
+        let data = word.imageData
+        if let data, !illustrator.isDrawing(word), illustrator.finished(for: word) == nil {
+            SettledPicture(id: word.id, data: data, area: area, maxWidth: maxWidth, maxHeight: maxHeight)
+        } else {
+            forming(picture: data != nil && !illustrator.isDrawing(word) ? PictureCache.image(for: word) : nil)
+        }
+    }
+
+    /// The picture as it comes: the words it is drawn from typed out in its place, then gathering into it.
+    @ViewBuilder
+    private func forming(picture: UIImage?) -> some View {
         // What the picture was first drawn from, from then until it is in, whatever brief a later try draws it from;
         // before that, the idea as soon as the entry has it.
         let idea = illustrator.idea(for: word) ?? word.entry?.pictureIdea ?? lexicographer.draft(for: word)?.pictureIdea
@@ -142,15 +158,126 @@ struct FormingPicture: View {
 }
 
 /// Decoded pictures, kept so a card that is redrawn several times a second while a word streams in doesn't decode its
-/// picture again each time.
+/// picture again each time. Whole pictures, for pictures forming and review's cards: the last few dozen only, as each
+/// is a few megabytes once drawn (kept for good, a wall looked through held every one).
 enum PictureCache {
     private static var images: [UUID: (data: Data, image: UIImage)] = [:]
+    private static var order: [UUID] = []
 
     static func image(for word: Word) -> UIImage? {
         guard let data = word.imageData else { return nil }
         if let cached = images[word.id], cached.data == data { return cached.image }
         guard let image = UIImage(data: data) else { return nil }
-        images[word.id] = (data, image)
+        keep(image, data: data, for: word.id)
         return image
+    }
+
+    /// A picture already decoded elsewhere (`Illustrator`, as it arrives), so drawing it costs the main thread nothing.
+    static func keep(_ image: UIImage, data: Data, for id: UUID) {
+        images[id] = (data, image)
+        order.removeAll { $0 == id }
+        order.append(id)
+        while order.count > 24 { images[order.removeFirst()] = nil }
+    }
+}
+
+/// A word's picture once it is in and settled: made away from the main thread at the size it is shown (at most), and
+/// kept for when the card comes back. Until it is ready, the room stays empty; nothing around it moves when it comes,
+/// as the picture is centred in a room that is there either way.
+struct SettledPicture: View {
+    let id: UUID
+    let data: Data
+    var area: CGFloat
+    var maxWidth: CGFloat
+    var maxHeight: CGFloat
+    @Environment(\.displayScale) private var displayScale
+    @State private var shown: UIImage?
+
+    var body: some View {
+        let key = Thumbnails.Key(id: id, size: data.count, pixels: Thumbnails.pixels(for: max(maxWidth, maxHeight) * displayScale))
+        // Until this size is made, a smaller one already made stands in: the page zooming out of its card starts
+        // with the card's picture, rather than an empty room for the first frames of the zoom.
+        let image = Thumbnails.cached(key) ?? shown ?? Thumbnails.largestCached(id: id, size: data.count)
+        ZStack {
+            // No fade: cards are made a little before they scroll into sight, and a fade kept SwiftUI animating every
+            // frame of a fling (150 ms of the main thread a second, measured).
+            if let image {
+                Illustration(image: image, area: area, maxWidth: maxWidth, maxHeight: maxHeight)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: key) {
+            guard Thumbnails.cached(key) == nil else { return }
+            let data = data
+            let made = await Task.detached(priority: .userInitiated) {
+                Thumbnails.make(from: data, pixels: key.pixels)
+            }.value
+            guard let made, !Task.isCancelled else { return }
+            Thumbnails.keep(made, for: key)
+            shown = made
+        }
+    }
+}
+
+/// Pictures made at the size a card or page shows them, decoded, kept while memory allows.
+enum Thumbnails {
+    struct Key: Hashable {
+        let id: UUID
+        /// The picture's length in bytes, which a new picture for the word changes.
+        let size: Int
+        let pixels: Int
+    }
+
+    private static let cache: NSCache<KeyBox, UIImage> = {
+        let cache = NSCache<KeyBox, UIImage>()
+        cache.totalCostLimit = 96 * 1024 * 1024
+        return cache
+    }()
+
+    /// Sizes in steps, so a card laid out a point wider finds the picture it had.
+    static func pixels(for length: CGFloat) -> Int {
+        max(Int((length / 64).rounded(.up)) * 64, 64)
+    }
+
+    /// The sizes made of each word's picture, for the largest to stand in for one not made yet.
+    private static var made: [UUID: (size: Int, pixels: Set<Int>)] = [:]
+
+    static func cached(_ key: Key) -> UIImage? { cache.object(forKey: KeyBox(key)) }
+
+    /// The largest size made of the word's present picture, if any is still kept.
+    static func largestCached(id: UUID, size: Int) -> UIImage? {
+        guard let made = made[id], made.size == size else { return nil }
+        for pixels in made.pixels.sorted(by: >) {
+            if let image = cached(Key(id: id, size: size, pixels: pixels)) { return image }
+        }
+        return nil
+    }
+
+    static func keep(_ image: UIImage, for key: Key) {
+        let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
+        cache.setObject(image, forKey: KeyBox(key), cost: cost)
+        var sizes = made[key.id].flatMap { $0.size == key.size ? $0.pixels : nil } ?? []
+        sizes.insert(key.pixels)
+        made[key.id] = (key.size, sizes)
+    }
+
+    /// The picture with its longest side at most `pixels`, decoded now.
+    nonisolated static func make(from data: Data, pixels: Int) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: pixels,
+                  kCGImageSourceShouldCacheImmediately: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+              ] as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    private final class KeyBox: NSObject {
+        let key: Key
+        init(_ key: Key) { self.key = key }
+        override var hash: Int { key.hashValue }
+        override func isEqual(_ object: Any?) -> Bool { (object as? KeyBox)?.key == key }
     }
 }

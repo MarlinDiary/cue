@@ -55,7 +55,13 @@ struct DictationButton: View {
                isPresented: Binding { failure != nil } set: { if !$0 { failure = nil } }, presenting: failure) { failure in
             if failure.microphone {
                 Button("Open Settings") {
+                    #if os(iOS)
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    #else
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                        NSWorkspace.shared.open(url)
+                    }
+                    #endif
                 }
                 Button("Cancel", role: .cancel) {}
             }
@@ -70,7 +76,9 @@ struct DictationButton: View {
         case .idle:
             if let stop = AIGate.check(needing: Points.dictation) {
                 // Given back to the field when the sheet goes, the keyboard would come up over it (`ChatView.hold`).
+                #if os(iOS)
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                #endif
                 gate = stop
                 return
             }

@@ -446,6 +446,7 @@ nonisolated enum ConfettiPicture: Int, CaseIterable, Sendable {
     static let sheets: [(width: Int, height: Int, pixels: [UInt8])] = allCases.map(\.sheet)
 }
 
+#if os(iOS)
 /// A flight drawn as it goes, 60 times a second as Messages runs its effect.
 struct ConfettiStage: UIViewRepresentable {
     let flight: ConfettiFlight
@@ -559,6 +560,137 @@ final class ConfettiStageView: UIView {
         { _ in inFlight.signal() }
     }
 }
+
+#elseif os(macOS)
+/// A flight drawn as it goes, 60 times a second as Messages runs its effect: on the Mac, in a view backed by a Metal
+/// layer, its frames from the view's own display link.
+struct ConfettiStage: NSViewRepresentable {
+    let flight: ConfettiFlight
+    let began: Date
+
+    func makeNSView(context: Context) -> ConfettiStageView { ConfettiStageView(flight: flight, began: began) }
+
+    func updateNSView(_ view: ConfettiStageView, context: Context) {
+        view.flight = flight
+        view.began = began
+    }
+}
+
+/// Draws the pieces on the GPU each frame, as the phone's does.
+final class ConfettiStageView: NSView {
+    var flight: ConfettiFlight
+    var began: Date
+
+    private let metal = CAMetalLayer()
+    private let tools = ConfettiTools.shared
+    private var link: CADisplayLink?
+    private var buffers = [MTLBuffer]()
+    private var nextBuffer = 0
+    private let inFlight = DispatchSemaphore(value: 3)
+
+    init(flight: ConfettiFlight, began: Date) {
+        self.flight = flight
+        self.began = began
+        super.init(frame: .zero)
+        metal.device = tools?.device
+        metal.pixelFormat = .bgra8Unorm
+        metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metal.isOpaque = false
+        metal.framebufferOnly = true
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func makeBackingLayer() -> CALayer { metal }
+
+    override var isFlipped: Bool { true }
+
+    /// Clicks go through to what is under the confetti.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        link?.invalidate()
+        link = nil
+        guard window != nil else { return }
+        let link = displayLink(target: self, selector: #selector(advance(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        fitDrawable()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        fitDrawable()
+    }
+
+    override func layout() {
+        super.layout()
+        fitDrawable()
+    }
+
+    private func fitDrawable() {
+        let scale = window?.backingScaleFactor ?? 2
+        metal.contentsScale = scale
+        metal.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+    }
+
+    @objc private func advance(_ link: CADisplayLink) {
+        guard let tools, bounds.width > 0, inFlight.wait(timeout: .now()) == .success else { return }
+        // The moment this frame is seen, from the burst; nothing more to draw once every piece has gone.
+        let time = Date.now.addingTimeInterval(link.targetTimestamp - CACurrentMediaTime()).timeIntervalSince(began)
+        if time > Celebration.length + 1 / ConfettiFlight.rate { link.isPaused = true }
+        let most = flight.back.count + flight.front.count, length = max(most, 1) * MemoryLayout<ConfettiPiece>.stride
+        if buffers.count < 3 || buffers[nextBuffer].length < length {
+            guard let buffer = tools.device.makeBuffer(length: length, options: .storageModeShared) else {
+                inFlight.signal()
+                return
+            }
+            if buffers.count < 3 { buffers.append(buffer) } else { buffers[nextBuffer] = buffer }
+        }
+        let buffer = buffers[nextBuffer]
+        nextBuffer = (nextBuffer + 1) % 3
+        let pieces = buffer.contents().bindMemory(to: ConfettiPiece.self, capacity: most)
+        let back = flight.back.pieces(at: time, in: flight, into: pieces)
+        let backCount = back.cards + back.discs
+        let front = flight.front.pieces(at: time, in: flight, into: pieces + backCount)
+        guard let drawable = metal.nextDrawable(), let commands = tools.queue.makeCommandBuffer() else {
+            inFlight.signal()
+            return
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        pass.colorAttachments[0].storeAction = .store
+        if let encoder = commands.makeRenderCommandEncoder(descriptor: pass) {
+            encoder.setRenderPipelineState(tools.pipeline)
+            var screen = ConfettiScreen(size: SIMD2(Float(bounds.width), Float(bounds.height)),
+                                        middle: SIMD2<Float>(flight.middle), m34: Float(flight.m34))
+            encoder.setVertexBytes(&screen, length: MemoryLayout<ConfettiScreen>.stride, index: 1)
+            let runs = [(flight.back.pictures.card, 0, back.cards), (flight.back.pictures.disc, back.cards, back.discs),
+                        (flight.front.pictures.card, backCount, front.cards),
+                        (flight.front.pictures.disc, backCount + front.cards, front.discs)]
+            for (picture, first, count) in runs where count > 0 {
+                encoder.setVertexBuffer(buffer, offset: first * MemoryLayout<ConfettiPiece>.stride, index: 0)
+                encoder.setFragmentTexture(tools.sheets[picture.rawValue], index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
+            }
+            encoder.endEncoding()
+        }
+        commands.present(drawable)
+        commands.addCompletedHandler(Self.release(inFlight))
+        commands.commit()
+    }
+
+    /// Frees a buffer once the GPU is done with it (called on the GPU's thread).
+    private nonisolated static func release(_ inFlight: DispatchSemaphore) -> MTLCommandBufferHandler {
+        { _ in inFlight.signal() }
+    }
+}
+#endif
 
 /// `Confetti.metal`'s `ConfettiScreen`.
 private struct ConfettiScreen {

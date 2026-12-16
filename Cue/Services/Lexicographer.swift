@@ -7,11 +7,12 @@ import SwiftUI
 final class Lexicographer {
     static let shared = Lexicographer()
 
-    private(set) var writing: Set<UUID> = []
-    private(set) var failures: [UUID: String] = [:]
+    // Each word's state is told only to what shows that word (`PerWord`), never to the whole wall.
+    @ObservationIgnored private(set) var writing = PerWordSet()
+    @ObservationIgnored private(set) var failures = PerWord<String>()
     /// What has arrived of each entry being written, while it streams in, and that much of it as an entry.
-    private(set) var drafts: [UUID: EntryDraft] = [:]
-    private var draftEntries: [UUID: WordEntry] = [:]
+    @ObservationIgnored private(set) var drafts = PerWord<EntryDraft>()
+    @ObservationIgnored private var draftEntries = PerWord<WordEntry>()
     /// A new card whose headword turned out to be a word the wall has a card for: the wall turns it into that card.
     var merge: Merge?
 
@@ -22,9 +23,13 @@ final class Lexicographer {
 
     /// New words the wall is still asking about (`DuplicateCheck`) before their writing starts: their cards wait as
     /// cards being written do meanwhile.
-    private var expected: Set<UUID> = []
+    @ObservationIgnored private var expected = PerWordSet()
 
-    func isWriting(_ word: Word) -> Bool { writing.contains(word.id) || expected.contains(word.id) }
+    /// Being written here, or by another of the user's devices, whose entry iCloud brings here once it is done.
+    func isWriting(_ word: Word) -> Bool {
+        writing.contains(word.id) || expected.contains(word.id)
+            || (word.isWorkedOnElsewhere && !(word.entry?.isFinal ?? false))
+    }
     func failure(for word: Word) -> String? { failures[word.id] }
     func draft(for word: Word) -> EntryDraft? { drafts[word.id] }
 
@@ -42,6 +47,8 @@ final class Lexicographer {
     func expect(_ word: Word) {
         expected.insert(word.id)
         arrivals[word.id] = Arrivals()
+        // Said on the word as it goes up, for the user's other devices to leave it to this one from the start.
+        if AIAccess.isAvailable { word.startWork() }
     }
 
     /// Keeps `typed` as what a new word's card shows while it waits, whatever comes to be asked for it: the card that
@@ -54,7 +61,10 @@ final class Lexicographer {
     func write(_ word: Word, rewrite: Bool = false) {
         guard let context = word.modelContext else { return }
         let needed = rewrite || !(word.entry?.isFinal ?? false)
-        guard needed, AIAccess.isAvailable, !writing.contains(word.id) else { return }
+        // Another device of the user's writing or drawing it: its entry comes from there (`WordWork`).
+        guard needed, AIAccess.isAvailable, !writing.contains(word.id), rewrite || !word.isWorkedOnElsewhere else {
+            return
+        }
 
         let id = word.id, text = word.text
         let resolving = word.awaitsHeadword
@@ -65,12 +75,14 @@ final class Lexicographer {
         writing.insert(id)
         failures[id] = nil
         arrivals[id] = resolving ? Arrivals() : nil
+        word.startWork()
         Task {
             // The entry goes on being written for a while if the user leaves the app.
             let keepAlive = KeepAlive("Writing an entry")
             defer {
                 keepAlive.end()
                 writing.remove(id)
+                WordWork.release(id, in: context)
                 draftEntries[id] = nil
                 // A new word's draft stays until its picture is in: the card shows the headword from it meanwhile.
                 if arrivals[id] == nil { drafts[id] = nil }
@@ -161,12 +173,12 @@ final class Lexicographer {
         }
     }
 
-    private var arrivals: [UUID: Arrivals] = [:]
+    @ObservationIgnored private var arrivals = PerWord<Arrivals>()
 
     /// What a card coming in again (`replay`) shows as typed while it waits, the words it went up with, and how fast
     /// it comes in.
-    private var placeholders: [UUID: String] = [:]
-    private var speeds: [UUID: Double] = [:]
+    @ObservationIgnored private var placeholders = PerWord<String>()
+    @ObservationIgnored private var speeds = PerWord<Double>()
 
     func generation(for word: Word) -> Generation? {
         guard let arrivals = arrivals[word.id] else { return nil }
@@ -233,7 +245,7 @@ final class Lexicographer {
 
     #if DEBUG
     /// What a rehearsal plays as typed, in place of the word's own request.
-    private var rehearsedRequests: [UUID: String] = [:]
+    @ObservationIgnored private var rehearsedRequests = PerWord<String>()
 
     /// Plays a new word's writing for a stored word, for free: nothing but the user's words for a while, then the
     /// headword, pronunciation, meaning and picture idea arrive as a real entry's do, and the picture is "drawn".

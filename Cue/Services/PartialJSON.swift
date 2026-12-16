@@ -10,7 +10,8 @@ nonisolated enum PartialJSON {
         let openObject = UInt8(ascii: "{"), openArray = UInt8(ascii: "[")
         let closeObject = UInt8(ascii: "}"), closeArray = UInt8(ascii: "]")
         let colon = UInt8(ascii: ":"), comma = UInt8(ascii: ",")
-        let whitespace: Set<UInt8> = [0x20, 0x09, 0x0A, 0x0D]
+        // Compared outright rather than looked up in a set: this runs over the whole text at every piece that streams in.
+        func isWhitespace(_ byte: UInt8) -> Bool { byte == 0x20 || byte == 0x0A || byte == 0x09 || byte == 0x0D }
 
         /// One open array or object, and whether an object is waiting for a key (rather than for a value).
         struct Container {
@@ -26,7 +27,7 @@ nonisolated enum PartialJSON {
         var i = 0
         scan: while i < bytes.count {
             let byte = bytes[i]
-            if whitespace.contains(byte) {
+            if isWhitespace(byte) {
                 i += 1
             } else if byte == quote {
                 var j = i + 1
@@ -55,8 +56,8 @@ nonisolated enum PartialJSON {
             } else {
                 // A literal (null, true, false or a number) is complete only once something follows it.
                 var j = i
-                while j < bytes.count, !whitespace.contains(bytes[j]),
-                      ![comma, closeObject, closeArray].contains(bytes[j]) { j += 1 }
+                while j < bytes.count, !isWhitespace(bytes[j]),
+                      bytes[j] != comma, bytes[j] != closeObject, bytes[j] != closeArray { j += 1 }
                 guard j < bytes.count else { break scan }
                 valueEnded(at: j)
                 i = j

@@ -1,5 +1,11 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+#endif
 
 /// The most vivid colour in a word's picture, made readable as text on the page in light and dark mode: what words
 /// and sentences light up in while they are read aloud. Nil when the picture has no vivid colour (white dominoes, say):

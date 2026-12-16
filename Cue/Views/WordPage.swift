@@ -27,6 +27,19 @@ struct WordPage: View {
     @State private var titleFrame: CGRect = .zero
     @State private var room: CGRect = .zero
     @State private var waitingSpot: CGPoint?
+    #if os(macOS)
+    /// Where the page is scrolled to: back at the top for each word picked into it.
+    @State private var scroll = ScrollPosition(edge: .top)
+    #endif
+
+    /// How wide a note stands while its menu is up: the screen's width less the margins; on the Mac, a column's.
+    private var notePreviewWidth: CGFloat {
+        #if os(iOS)
+        (UIWindow.shown?.safeWidth ?? 0) - 32
+        #else
+        440
+        #endif
+    }
 
     /// The entry, or as much of a new one as has streamed in: senses appear one by one while AI writes.
     private var entry: WordEntry? {
@@ -86,9 +99,14 @@ struct WordPage: View {
     }
 
     var body: some View {
+        // Read once: each read decodes the entry.
+        let entry = self.entry
         ScrollView {
             // The same order as the card (word, then picture), so the zoom out of the card lines the two up.
-            VStack(alignment: .leading, spacing: 0) {
+            // Lazy, each part and section its own row: only what the page opens on is set as it zooms out of its card,
+            // the rest as it is scrolled to. Set all at once, a page took 40 to 74 ms of the main thread to come up,
+            // the zoom's first frames lost (measured 2026-12-16).
+            LazyVStack(alignment: .leading, spacing: 0) {
                 headword
                     .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY < 110 } action: { hidden in
                         onTitleHidden(hidden)
@@ -96,16 +114,16 @@ struct WordPage: View {
                 if entry != nil, showsEntryStatus { entryStatus.padding(.top, 12).transition(.blurReplace) }
                 illustration
                 if let entry {
-                    VStack(alignment: .leading, spacing: 30) {
-                        // By position, so a part keeps its place while its senses stream in.
-                        ForEach(Array(entry.parts.enumerated()), id: \.offset) { _, part in
-                            partSection(part).transition(.blurReplace)
-                        }
-                        if let exchange = entry.exchange, !exchange.isEmpty {
-                            exchangeSection(exchange)
-                        }
+                    // By position, so a part keeps its place while its senses stream in.
+                    ForEach(Array(entry.parts.enumerated()), id: \.offset) { index, part in
+                        partSection(part)
+                            .padding(.top, index == 0 ? 34 : 30)
+                            .transition(.blurReplace)
                     }
-                    .padding(.top, 34)
+                    if let exchange = entry.exchange, !exchange.isEmpty {
+                        exchangeSection(exchange)
+                            .padding(.top, entry.parts.isEmpty ? 34 : 30)
+                    }
                     if let phrases = entry.collocations, !phrases.isEmpty {
                         // For a phrase or a sentence AI gives other ways to say it rather than phrases built on it, and
                         // the heading says so (user, 2026-10-06: "如果我问的是句子，phrases还是phrases么？").
@@ -140,7 +158,7 @@ struct WordPage: View {
                                         } preview: {
                                             noteView(note)
                                                 .padding(18)
-                                                .frame(width: (UIWindow.shown?.safeWidth ?? 0) - 32,
+                                                .frame(width: notePreviewWidth,
                                                        alignment: .leading)
                                                 // Its whole height: offered its ideal size, the answer was cut short.
                                                 .fixedSize(horizontal: false, vertical: true)
@@ -180,6 +198,18 @@ struct WordPage: View {
             .frame(maxWidth: .infinity)
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
+        #if os(macOS)
+        // The Mac keeps one page beside the wall and changes the word in it (`MainView`): the word picked starts at
+        // its top and comes in at once, as a page opened afresh would.
+        .scrollPosition($scroll)
+        .transaction(value: word.id) { $0.disablesAnimations = true }
+        .onChange(of: word.id) {
+            scroll.scrollTo(edge: .top)
+            waitingSpot = nil
+            headwordReader = UUID()
+            opened()
+        }
+        #endif
         // The caret and selection in the text's own colour without one: never the system's blue.
         .tint(pictureTint ?? .primary)
         .environment(\.readingColor, pictureTint)
@@ -202,12 +232,15 @@ struct WordPage: View {
                 }
             }
         }
-        .onAppear {
-            lexicographer.write(word)
-            if word.imageData == nil { illustrator.draw(word) }
-            // The headword's voice, ready before the first tap (a written word's only: not the user's own words).
-            if generation == nil, word.entry != nil { speech.prepare(word.text) }
-        }
+        .onAppear(perform: opened)
+    }
+
+    /// As the page opens: its entry written and its picture drawn if they aren't yet, and the headword's voice made
+    /// ready before the first tap (a written word's only: not the user's own words).
+    private func opened() {
+        lexicographer.write(word)
+        if word.imageData == nil { illustrator.draw(word) }
+        if generation == nil, word.entry != nil { speech.prepare(word.text) }
     }
 
     // MARK: Pieces
@@ -465,6 +498,7 @@ struct WordPage: View {
     /// The wall takes the card away once this page has zoomed back into it.
 }
 
+#if os(iOS)
 /// The word pages, one at a time, in the wall's order: the user goes up to the word before and down to the word after
 /// without going back to the wall (user, 2026-10-07: "左下角我希望有上下这样方便切换单词"). Turning to another word,
 /// the page showing goes off one way and the next comes in from the other, together, as pages turn; the bars stay
@@ -582,7 +616,7 @@ struct WordPager: View {
                                systemImage: "wand.and.stars") {
                             if let stop = AIGate.check(needing: Points.newWord) { gate = stop } else { illustrator.draw(word) }
                         }
-                        .disabled(illustrator.isDrawing(word) || word.entry?.pictureIdea == nil)
+                        .disabled(illustrator.isDrawing(word) || word.isWorkedOnElsewhere || word.entry?.pictureIdea == nil)
                         Button("Rewrite Entry", systemImage: "pencil.line") {
                             if let stop = AIGate.check(needing: Points.newWord) {
                                 gate = stop
@@ -753,6 +787,7 @@ private struct ZoomsOut: ViewModifier {
         }
     }
 }
+#endif
 
 /// Text that reads itself aloud when tapped and lights up while it is being read (`Reading`): the feedback the page
 /// gives in place of speaker buttons.
@@ -810,6 +845,7 @@ extension Animation {
     }
 }
 
+#if os(iOS)
 /// Apple's built-in dictionary page for a word.
 struct SystemDictionaryView: UIViewControllerRepresentable {
     var term: String
@@ -820,3 +856,4 @@ struct SystemDictionaryView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: UIReferenceLibraryViewController, context: Context) {}
 }
+#endif

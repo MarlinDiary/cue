@@ -86,6 +86,7 @@ struct KeyboardRidingBar<Content: View>: UIViewRepresentable {
         container.onTouch = onTouch
         container.reachesColumn = reachesColumn
         container.top?.constant = top
+        container.setGaps(resting: restingGap, raised: raisedGap)
         container.hosting?.rootView = content()
         container.fitHeight()
     }
@@ -97,8 +98,8 @@ struct KeyboardRidingBar<Content: View>: UIViewRepresentable {
         var reachesColumn = false
         /// Where filled content begins, below the top of the screen.
         var top: NSLayoutConstraint?
-        private let restingGap: CGFloat
-        private let raisedGap: CGFloat
+        private var restingGap: CGFloat
+        private var raisedGap: CGFloat
         private let fillsAbove: Bool
         /// The keyboard as its notices give it while it is up, in the screen's space: what the bar stands on when the
         /// guide has lost it (`notedBound`). On iPhone Duo, the first keyboard after the app came to the front, a moment
@@ -148,6 +149,21 @@ struct KeyboardRidingBar<Content: View>: UIViewRepresentable {
         /// The bar's sides, across the window's safe area (`placeAcrossSafeArea`).
         private var leading: NSLayoutConstraint?
         private var trailing: NSLayoutConstraint?
+        /// The bar's bounds over the keys and over the foot of the safe area.
+        private var raisedBound: NSLayoutConstraint?
+        private var restingBound: NSLayoutConstraint?
+
+        /// The gaps as they are now: on iPhone Duo they change as it folds and unfolds, the tabs running along the foot
+        /// on one screen and down the side on the other. Kept as they were made, the bar rested 16 pt high over the
+        /// cover screen's foot after the inner screen, its gap over the tab bar kept (simulator, 2026-12-16).
+        func setGaps(resting: CGFloat, raised: CGFloat) {
+            guard resting != restingGap || raised != raisedGap else { return }
+            restingGap = resting
+            raisedGap = raised
+            restingBound?.constant = -resting
+            raisedBound?.constant = -raised
+            setNeedsLayout()
+        }
 
         func mount(_ hosting: UIHostingController<Content>) {
             self.hosting = hosting
@@ -183,11 +199,11 @@ struct KeyboardRidingBar<Content: View>: UIViewRepresentable {
             // As low as both bounds let it be.
             let low = edge.constraint(equalTo: bottomAnchor)
             low.priority = .defaultLow
-            NSLayoutConstraint.activate([
-                edge.constraint(lessThanOrEqualTo: keyboardLayoutGuide.topAnchor, constant: -raisedGap),
-                edge.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.bottomAnchor, constant: -restingGap),
-                low,
-            ])
+            let raised = edge.constraint(lessThanOrEqualTo: keyboardLayoutGuide.topAnchor, constant: -raisedGap)
+            let resting = edge.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.bottomAnchor, constant: -restingGap)
+            NSLayoutConstraint.activate([raised, resting, low])
+            raisedBound = raised
+            restingBound = resting
             notedBound = edge.constraint(lessThanOrEqualTo: bottomAnchor)
         }
 

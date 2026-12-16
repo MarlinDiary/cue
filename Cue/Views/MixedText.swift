@@ -22,24 +22,54 @@ struct MixedText: View {
     var body: some View {
         // Which piece of this text's English is being read, if any.
         let reading = (speech.reader?.base as? Piece.Reader).flatMap { $0.text == reader ? $0.piece : nil }
-        Self.pieces(of: text).enumerated()
+        let composed = Self.pieces(of: text).enumerated()
             .reduce(Text(verbatim: "")) { text, piece in Text("\(text)\(styled(piece.element, at: piece.offset))") }
             .font(font)
             .lineSpacing(4)
             .animation(.reading(reading != nil), value: reading)
-            // Text has no tappable runs short of links, which would turn the English blue; so find the run under the
-            // finger in the laid-out text instead.
-            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
-                GeometryReader { proxy in
-                    Color.clear
-                        .contentShape(.rect)
-                        .onTapGesture { location in
-                            if let english = Self.english(at: location, in: layouts, proxy: proxy) {
+        // Text has no tappable runs short of links, which would turn the English blue; so the run under the finger is
+        // found in the laid-out text, asked for only once a finger has tapped (`tap`). Asked for all the time, every
+        // text on the screen was laid out again on every frame of a scroll: a third of the main thread while a
+        // conversation was flung (measured 2026-12-16; user: "聊天页面上下滑的时候，还是有一点卡卡的感觉").
+        Group {
+            if let tap {
+                composed.overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+                    GeometryReader { proxy in
+                        TapFinder(count: layouts.count) {
+                            if let english = Self.english(at: tap, in: layouts, proxy: proxy) {
                                 speech.speak(english.text, from: Piece.Reader(text: reader, piece: english.piece))
                             }
+                            self.tap = nil
                         }
+                    }
                 }
+            } else {
+                composed
             }
+        }
+        .contentShape(.rect)
+        .onTapGesture { location in tap = location }
+        // Let go of the layout even if it never came.
+        .task(id: tap) {
+            guard tap != nil else { return }
+            try? await Task.sleep(for: .seconds(0.5))
+            tap = nil
+        }
+    }
+
+    /// Where a finger tapped the text, until the English under it has been looked for.
+    @State private var tap: CGPoint?
+
+    /// Looks for the tapped English once the text's layout has come: as it appears, or when its layout arrives after.
+    private struct TapFinder: View {
+        var count: Int
+        var find: () -> Void
+
+        var body: some View {
+            Color.clear
+                .onAppear { if count > 0 { find() } }
+                .onChange(of: count) { if count > 0 { find() } }
+        }
     }
 
     private func styled(_ piece: Piece, at index: Int) -> Text {

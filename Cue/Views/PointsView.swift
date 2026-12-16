@@ -77,9 +77,11 @@ struct PointsSheet: View {
             Form { PointsSection(titled: false) }
                 .modifier(PointPurchases())
                 .navigationTitle("Points")
+                #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
+                #endif
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .closing) {
                         Button(role: .close) { dismiss() }
                     }
                 }
@@ -123,7 +125,7 @@ struct AIConsentView: View {
                 .padding(.bottom, 8)
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .closing) {
                     Button(role: .close) { dismiss() }
                 }
             }
@@ -142,5 +144,25 @@ struct AIGateSheet: View {
         case .points: PointsSheet()
         case .key: SettingsView()
         }
+    }
+}
+
+extension ToolbarItemPlacement {
+    /// Where a sheet's ✕ goes: the top left on the phone, the Mac's cancel place there.
+    static var closing: ToolbarItemPlacement {
+        #if os(iOS)
+        .topBarLeading
+        #else
+        .cancellationAction
+        #endif
+    }
+
+    /// Where a sheet's ✓ goes: the top right on the phone, the Mac's confirm place there.
+    static var confirming: ToolbarItemPlacement {
+        #if os(iOS)
+        .topBarTrailing
+        #else
+        .confirmationAction
+        #endif
     }
 }
