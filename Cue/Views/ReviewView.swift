@@ -20,9 +20,9 @@ import SwiftUI
 /// finger was tried and taken out (user, 2026-10-07: "要不这个往前迎接的这个动作，不要有"). One tap under the finger per card, as it is answered, however it is answered, and none otherwise
 /// ("无论成功还是失败，我都希望它只对应着一次震动": a tap on picking up and another on clicking on made two or three).
 /// Nothing is drawn to say which way a pull answers: a tint on the card and a mark beside it were turned down.
-/// The English is read aloud as the answer shows, whichever side the card asked with, unless the phone is silenced
+/// The English is read aloud as the answer shows, whichever side the card asked with, in silent mode too
 /// (user, 2026-10-07: "哪怕就是卡片的提示是英文，也得我们点完了之后再把这个英文发出声音来"; an English card used to read
-/// itself as it came up).
+/// itself as it came up; 2026-12-18: "静音时候的声音呢？").
 ///
 /// Held, the card in play zooms out into its word's page, as the wall's cards open theirs, with a tap under the finger,
 /// and the page closes back into it with ✕ (user, 2026-10-09: "变成这个卡片的长按…自动放大成整页…和首页一样的效果").

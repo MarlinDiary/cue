@@ -50,8 +50,8 @@ final class Speech {
     }
 
     /// Reads `text` aloud for the thing tapped, `reader`, which lights up meanwhile. `unasked` is for reading nobody
-    /// tapped for, as review does when English comes into view: it stays silent while the phone is silenced, so it
-    /// never speaks up somewhere quiet; a tap always plays.
+    /// tapped for, as review does when English comes into view: it plays along with whatever else is playing, where a
+    /// tap turns that down while it reads. Both play in silent mode too (see `activateSession`).
     func speak(_ text: String, from reader: AnyHashable, unasked: Bool = false) {
         stop()
         self.reader = reader
@@ -174,16 +174,14 @@ final class Speech {
         try? context.save()
     }
 
-    /// Ambient audio is silenced by the phone's silent mode and plays along with whatever else is playing; playback
-    /// plays regardless, over other audio turned down.
+    /// Playback, so the phone's silent mode doesn't silence the reading: hearing the English is what it's for. Review's
+    /// reading used to be ambient audio, which silent mode silences, so it would never speak up somewhere quiet; the
+    /// user missed it (2026-12-18: "静音时候的声音呢？好像读英文的声音跟着静音走了"). Reading nobody tapped for plays
+    /// along with whatever else is playing, as before; a tap turns that down while it reads.
     private func activateSession(unasked: Bool) {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        if unasked {
-            try? session.setCategory(.ambient)
-        } else {
-            try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        }
+        try? session.setCategory(.playback, mode: .spokenAudio, options: unasked ? [.mixWithOthers] : [.duckOthers])
         try? session.setActive(true)
         #endif
     }
