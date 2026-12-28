@@ -30,6 +30,8 @@ final class Connector {
     private(set) var lastCall: (tool: String, at: Date)?
 
     @ObservationIgnored private var server: LoopbackHTTPServer?
+    /// How often in a row it couldn't listen: the more often, the longer until it tries again (`listenAgain`).
+    @ObservationIgnored private var failures = 0
     /// Held while serving: App Nap would put off answering Claude while Cue's window is closed or hidden.
     @ObservationIgnored private var awake: NSObjectProtocol?
     @ObservationIgnored private(set) var tools: ConnectorTools?
@@ -59,28 +61,39 @@ final class Connector {
 
     /// Serves `container` on `port`, letting in what `verifier` passes (a DEBUG check gives its own of both).
     func start(port: UInt16, container: ModelContainer, verifier: AccessVerifier) {
-        let tools = ConnectorTools(container: container)
-        tools.takeLeftMerges()
-        self.tools = tools
+        tools = ConnectorTools(container: container)
         let server = LoopbackHTTPServer(port: port) { request in
             await Connector.shared.respond(to: request, verifier: verifier)
         }
         server.onState = { problem in
             Task { @MainActor in Connector.shared.listening(port: port, problem: problem) }
         }
-        state = .starting(port)
-        do {
-            try server.start()
-            self.server = server
-        } catch {
-            state = .failed("\(error)")
-            say("connector: can't listen on 127.0.0.1:\(port): \(error)")
+        self.server = server
+        listen(server)
+    }
+
+    private func listen(_ server: LoopbackHTTPServer) {
+        state = .starting(server.port)
+        do { try server.start() } catch { listening(port: server.port, problem: "\(error)") }
+    }
+
+    /// Listens again a while after it couldn't, or no longer could: the first time after 5 s, then ever later, up to
+    /// every 5 minutes. It had stayed off until Cue was next opened, on a Mac nobody sits at (found 2026-12-22).
+    private func listenAgain() {
+        guard let server else { return }
+        failures += 1
+        let failure = failures
+        Task {
+            try? await Task.sleep(for: .seconds(min(5 * pow(2, Double(failure - 1)), 300)))
+            guard server === self.server, failure == failures else { return }
+            listen(server)
         }
     }
 
     func stop() {
         server?.stop()
         server = nil
+        failures = 0
         state = .off
         if let awake { ProcessInfo.processInfo.endActivity(awake) }
         awake = nil
@@ -102,8 +115,10 @@ final class Connector {
         if let problem {
             state = .failed(problem)
             say("connector: 127.0.0.1:\(port) \(problem)")
+            listenAgain()
         } else {
             state = .serving(port)
+            failures = 0
             if awake == nil {
                 awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                               reason: "Serving Claude's connector")

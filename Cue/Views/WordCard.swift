@@ -47,6 +47,64 @@ struct CardShape: InsettableShape {
     }
 }
 
+#if os(iOS)
+/// The line round the system's glass, a pixel wide and darker down its sides: its round buttons have it, and Siri's own
+/// cards, but not glass as large as a card, whose edge couldn't be seen on the white the wall stands on beside a page
+/// (iPhone Duo's inner screen; user, 2026-12-25: "你看看人家 Siri"). Measured from Siri's cards there, and the shadow with it
+/// (`shadow(in:)`). In the dark a card's glass is lighter than the wall and needs neither.
+struct CardRim: View {
+    @Environment(\.displayScale) private var scale
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if scheme == .light {
+            GeometryReader { Image(uiImage: Self.line(round: $0.size, scale: scale)) }.allowsHitTesting(false)
+        }
+    }
+
+    /// How dark it is along the top and the foot, and down the sides, turning from the one to the other along the corners.
+    private static let shades: CGGradient? = {
+        let level = UIColor.black.withAlphaComponent(0.2).cgColor, upright = UIColor.black.withAlphaComponent(0.5).cgColor
+        let stops: [(degrees: CGFloat, color: CGColor)] = [
+            (0, upright), (42, upright), (67, level), (113, level), (138, upright),
+            (222, upright), (247, level), (293, level), (318, upright), (360, upright),
+        ]
+        return CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: stops.map(\.color) as CFArray,
+                          locations: stops.map { $0.degrees / 360 })
+    }()
+
+    /// The line round a card of a size, drawn once for all of that size, which is all of the wall. Stroked round each card
+    /// as it came in, it cost the wall one frame in eight as it was flung through (in the simulator, 2026-12-25).
+    private static func line(round size: CGSize, scale: CGFloat) -> UIImage {
+        let key = LineKey(width: size.width, height: size.height, scale: scale)
+        if let line = lines[key] { return line }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        let line = UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+            guard let shades else { return }
+            let context = renderer.cgContext, width = 1 / scale
+            context.addPath(CardShape(insetAmount: width / 2).path(in: CGRect(origin: .zero, size: size)).cgPath)
+            context.setLineWidth(width)
+            context.replacePathWithStrokedPath()
+            context.clip()
+            CGContextDrawConicGradient(context, shades, CGPoint(x: size.width / 2, y: size.height / 2), 0)
+        }
+        if lines.count > 16 { lines.removeAll() }
+        lines[key] = line
+        return line
+    }
+
+    private struct LineKey: Hashable {
+        let width, height, scale: CGFloat
+    }
+
+    private static var lines: [LineKey: UIImage] = [:]
+
+    /// The shadow under the card, to be cast where nothing cuts it off: 8 pt round and 3 down.
+    static func shadow(in scheme: ColorScheme) -> Color { .black.opacity(scheme == .light ? 0.055 : 0) }
+}
+#endif
+
 /// One word on the wall: a 3:4 Liquid Glass card. Everything inside it is plain content, never more glass.
 struct WordCard: View {
     let word: Word
@@ -54,8 +112,8 @@ struct WordCard: View {
     /// its edge, in its picture's colour, the colour the page beside it lights up in (user, 2026-11-01: "描个边框，但是
     /// 用对应的颜色去描这个边框，而且边框的话要贴合，要窄"; it had been its glass tinted with the colour).
     var picked = false
-    /// Its picture's colour, found once it is picked.
-    @State private var pickedTint: Color?
+    /// The colour of that line, found once it is picked: its picture's, or black where there is none.
+    @State private var ring: Color?
     /// The title's frame while a new word is written, for the user's own words to rise into when the headword turns out
     /// to be them.
     @State private var titleFrame: CGRect = .zero
@@ -77,18 +135,28 @@ struct WordCard: View {
             // on a card this large. `CardPressStyle` gives the press feedback instead.
             .glassEffect(.regular, in: CardShape())
             .overlay {
-                if picked {
-                    CardShape()
-                        .strokeBorder(pickedTint ?? Color.primary, lineWidth: 2)
-                        .transition(.opacity)
+                // Once its colour is found: black until then, it flashed as the app was opened (seen 2026-12-25). Only the
+                // line fades: the card's picture, in at the same moment, faded in with it, after all the others'.
+                ZStack {
+                    if picked, let ring {
+                        CardShape()
+                            .strokeBorder(ring, lineWidth: 2)
+                            .transition(.opacity)
+                    } else {
+                        #if os(iOS)
+                        CardRim().transition(.opacity)
+                        #endif
+                    }
                 }
+                .animation(.smooth(duration: 0.25), value: picked)
+                .animation(.smooth(duration: 0.25), value: ring)
             }
             .contentShape(CardShape())
-            .animation(.smooth(duration: 0.25), value: picked)
             // Off the main thread, as the page finds the same colour.
-            .task(id: picked ? word.imageData : nil) {
-                guard picked, let data = word.imageData else { return }
-                pickedTint = await Task.detached(priority: .userInitiated) { PictureTint.color(for: data) }.value
+            .task(id: picked ? word.picture ?? Data() : nil) {
+                guard picked else { return }
+                guard let data = word.picture else { return ring = .primary }
+                ring = await Task.detached(priority: .userInitiated) { PictureTint.color(for: data) }.value ?? .primary
             }
     }
 
@@ -98,20 +166,24 @@ struct WordCard: View {
         let generation = Lexicographer.shared.generation(for: word)
         let schedule = generation?.cardSchedule
         let title = generation.map { $0.headword ?? " " } ?? word.text
-        let summary = generation.map(\.summary) ?? word.entry?.summary
-        let showsPicture = WordPicture.isShown(for: word, hasPicture: word.imageData != nil)
+        let summary = (generation.map(\.summary) ?? word.entry?.summary)
+            .map { Senses.lines($0, size: 16 * s, width: size.width - 40 * s) }
+        // A new word that couldn't be written says why where its meaning would be, under all of what was typed.
+        let failure = generation == nil ? Lexicographer.shared.failure(for: word).flatMap { $0.isNew ? $0 : nil } : nil
+        let showsPicture = WordPicture.isShown(for: word, hasPicture: word.picture != nil)
         let titleFont = Font.system(size: 24 * s, weight: .bold)
         let inner = CGSize(width: size.width - 40 * s, height: size.height - 40 * s)
         // The user's own words hold the card until the headword is in; when they are the headword, they stand in for
         // the title until then.
         let holding = generation.map { $0.headword == nil || !$0.cardSchedule.isDone(0, at: .now) } ?? false
         let standingIn = holding && generation?.same == true
-        // A long sentence takes up to four lines; a phrase two; a single word one, shrinking to fit.
+        // A long sentence takes up to four lines; a phrase two; a single word one, shrinking to fit: "sophisticated" lost
+        // its last letter to a line of its own while its card was written.
         // Only a sentence too long for two lines is set on up to four, in English alone. A long phrase ("fish with
         // pickled mustard greens") keeps two lines, shrinking to fit, and its Chinese (user, 2026-10-07: it took four).
         let couldBeSentence = EntryStyle.isSentence(title, summary: summary)
-        let longSentence = titleIsLong && couldBeSentence
-        let titleLines = longSentence ? 4 : generation != nil || title.contains(" ") ? 2 : 1
+        let longSentence = titleIsLong && couldBeSentence && failure == nil
+        let titleLines = EntryStyle.isOneWord(title) ? 1 : longSentence || failure != nil ? 4 : 2
         // No date: when a word was saved says little about it. The word leads, as on its page.
         return VStack(alignment: .leading, spacing: 0) {
             // The title takes the lines it needs, at the top. A two-line box with the title on its bottom line, kept so
@@ -137,10 +209,12 @@ struct WordCard: View {
                 }
             }
 
-            if summary != nil || schedule != nil, !longSentence {
+            if summary != nil || schedule != nil || failure != nil, !longSentence {
                 Group {
                     if let schedule {
                         TypedLine(text: summary ?? " ", schedule: schedule, index: 1)
+                    } else if let failure {
+                        Text(failure.line)
                     } else if let summary {
                         Text(summary)
                     }
@@ -188,6 +262,25 @@ struct WordCard: View {
             }
         }
         .padding(20 * s)
+    }
+}
+
+/// How a card's Chinese line is set when a word has two parts of speech ("adj. 谦逊的  v. 使谦卑") and they don't fit on
+/// one line: the second on a line of its own. Left to run on, it was broken wherever the first line ended ("v. 使" over
+/// "谦卑"), and on review's card, where the two are texts of their own, squeezed into what the first left of the line, in
+/// as many as three (both seen 2026-12-25).
+enum Senses {
+    static func fit(_ text: String, size: CGFloat, width: CGFloat) -> Bool {
+        (text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size)]).width <= width
+    }
+
+    /// The line as the wall's card has it, which gives it two lines: where one of the two is longer than a line itself,
+    /// they run on, or its end would be cut off.
+    static func lines(_ summary: String, size: CGFloat, width: CGFloat) -> String {
+        let senses = summary.components(separatedBy: "  ")
+        guard senses.count > 1, !fit(summary, size: size, width: width),
+              senses.allSatisfy({ fit($0, size: size, width: width) }) else { return summary }
+        return senses.joined(separator: "\n")
     }
 }
 

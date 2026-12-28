@@ -41,10 +41,13 @@ enum EntryGenerator {
 
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         try CueServer.check(response)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw OpenAIError.server(try await EventStream.errorMessage(in: bytes) ?? "The dictionary service returned an error.")
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            throw OpenAIError.refusal(status, try await EventStream.error(in: bytes),
+                                      or: "The dictionary service returned an error.")
         }
         var text = ""
+        var whole = false
         var draft: EntryDraft?
         events: for try await line in bytes.lines {
             guard let event = EventStream.event(from: line) else { continue }
@@ -60,15 +63,17 @@ enum EntryGenerator {
                     }
                 }
             case "response.completed":
+                whole = true
                 break events
             case "response.failed", "response.incomplete", "error":
-                let error = (event["response"] as? [String: Any])?["error"] as? [String: Any]
-                let message = error?["message"] as? String ?? event["message"] as? String
-                throw OpenAIError.server(message ?? "The dictionary service returned an error.")
+                throw OpenAIError.refusal(status, (event["response"] as? [String: Any])?["error"] as? [String: Any] ?? event,
+                                          or: "The dictionary service returned an error.")
             default:
                 _ = CueServer.note(event)
             }
         }
+        // Broken off before it was done.
+        guard whole else { throw EventStream.brokenOff }
         guard !text.isEmpty else { throw OpenAIError.server("The dictionary service didn’t return an entry.") }
         let answer = Data(text.utf8)
         let headword = try JSONDecoder().decode(Headword.self, from: answer).headword

@@ -6,14 +6,74 @@ import UIKit.UIGestureRecognizerSubclass
 /// something rather than going somewhere (user, 2026-10-31: "加号应该是独立在整个tab之外的一个东西才对…放在这个tab的
 /// 上方，然后但是不跟tab连在一起"; at the end of the tabs, it read as a fourth of them).
 struct AddWordButton: View {
+    @Environment(HoldToSpeak.self) private var hold: HoldToSpeak?
     let action: () -> Void
 
     var body: some View {
-        Button("Add a Word", systemImage: "plus", action: action)
+        Button("Add a Word", systemImage: "plus") {
+            if hold?.wasHeld != true { action() }
+        }
     }
 }
 
-/// Sets `verticalBar` from the system's own word on it (`toolbarVerticalEdge`, iOS 27.1).
+/// A tab's name and symbol, the symbol in line, and solid for the one showing. The system draws them all solid and gives
+/// the one showing the accent colour; black being this app's, the three were as black as each other, a pale grey capsule
+/// alone telling them apart (user, 2026-12-25: "这三个 tab 怎么都是黑色的？在选中和没选中状态下都是黑色的"; of five ways
+/// tried: "我其实喜欢第五种方案"). Ask AI's star comes solid only, so its pair is our own (`ask`, tools/ask_symbol.py: "那个
+/// AI 的话，它还是实心的").
+private struct TabLabel: View {
+    let name: LocalizedStringKey
+    let icon: Image
+    let showing: Bool
+
+    var body: some View {
+        Label { Text(name) } icon: { icon }
+            .environment(\.symbolVariants, showing ? .fill : .none)
+    }
+}
+
+/// What the wall's More offers: the wall as a list or as cards first, as Notes and Files offer theirs; picking cards; and
+/// Settings.
+struct WallMenu: View {
+    var asList: Bool
+    var empty: Bool
+    var turn: () -> Void
+    var select: () -> Void
+    var settings: () -> Void
+    /// Over what can be done with a word (`HomeView.more`): a row of three symbols, as Notes sets such in its own, for
+    /// the menu to stay a short one.
+    var asRow = false
+
+    var body: some View {
+        if asRow {
+            ControlGroup {
+                Button(asList ? "Cards" : "List", systemImage: symbol, action: turn)
+                picking
+                settingsButton
+            }
+        } else {
+            Section { Button(asList ? "View as Cards" : "View as List", systemImage: symbol, action: turn) }
+            picking
+            settingsButton
+        }
+    }
+
+    private var symbol: String { asList ? "square.grid.2x2" : "list.bullet" }
+
+    private var picking: some View {
+        Button("Select", systemImage: "checkmark.circle", action: select).disabled(empty)
+    }
+
+    private var settingsButton: some View {
+        Button("Settings", systemImage: "gearshape", action: settings)
+    }
+}
+
+/// Sets `columnEdge` from the system's own word on where its bars are (`toolbarVerticalEdge`, iOS 27.1): down the side of
+/// iPhone Duo's cover screen, and of its inner one held on its side. The system's own on both, tabs and all: with them
+/// turned across the inner screen, after Siri's, and tabs of the app's own drawn down its side, review's three buttons lay
+/// in a row over the card and the conversation's trash was elsewhere (user, 2026-12-25: "原来那竖着放挺好的", "本来也是放在
+/// 右边放的好好的", "你换成了自己的实现方式，都不是官方的了，太可怕了").
 struct ReadsVerticalBar: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 27.1, *) {
@@ -27,9 +87,39 @@ struct ReadsVerticalBar: ViewModifier {
 @available(iOS 27.1, *)
 private struct VerticalBarReader: ViewModifier {
     @Environment(\.toolbarVerticalEdge) private var edge
+    /// Whether Add a Word waits for a keyboard on the screen to set off down before it comes into the column, the column
+    /// itself having come while that was up: a button put there under a keyboard isn't drawn, and still isn't once the
+    /// keyboard has gone. iPhone Duo closed with the field out, or in a word's conversation, the wall was left without
+    /// one (found 2026-12-25).
+    @State private var addWaits = true
+
+    private var column: HorizontalEdge? {
+        #if DEBUG
+        if Self.asPhone { return nil }
+        #endif
+        return edge
+    }
+    private var keyboard: KeyboardPresence { .shared }
+    #if DEBUG
+    /// `-asPhone YES`: iPhone Duo's cover without its column, the app as on any other iPhone.
+    private static var asPhone: Bool { UserDefaults.standard.bool(forKey: "asPhone") }
+    #endif
 
     func body(content: Content) -> some View {
-        content.environment(\.verticalBar, edge != nil)
+        content
+            #if DEBUG
+            .toolbarVerticalBehavior(Self.asPhone ? .disabled : .automatic)
+            #endif
+            .environment(\.columnEdge, column)
+            .environment(\.addInColumn, column != nil && !(addWaits && keyboard.isUp))
+            .onChange(of: column) { _, column in
+                if column == nil { addWaits = true }
+            }
+            // A moment later: as the phone is closed, the system takes the keyboard down and brings it up again.
+            .task(id: column != nil && !keyboard.isUp) {
+                guard column != nil, !keyboard.isUp, (try? await Task.sleep(for: .seconds(0.5))) != nil else { return }
+                addWaits = false
+            }
     }
 }
 
@@ -44,13 +134,8 @@ struct HomeView: View {
     /// The card a finger is on, outside picking: the only one taking a touch meanwhile.
     @State private var cardPress = CardPress()
     @State private var input = ""
-    /// Whether what is being typed is a card the wall has, asked as it is typed.
-    @State private var lookahead = DuplicateCheck.Lookahead()
-    /// New cards waiting to come in after others typed with them at once, and how long after the room was made for
-    /// them (`addRest`).
-    @State private var dealing: [UUID: Double] = [:]
-    /// Whether what is being typed is several things, asked as the typing pauses too.
-    @State private var severalAhead = SplitClient.Lookahead()
+    /// Turns what is typed into cards, and takes up those whose entries didn't come.
+    @State private var wallAdding = WallAdding()
     /// Set in Settings, and kept.
     @AppStorage(Order.storageKey) private var order: Order = .newest
     /// Whether the wall is a list rather than cards, from its menu, and kept (user, 2026-10-18: "首页都是卡片嘛，我们最好
@@ -65,27 +150,24 @@ struct HomeView: View {
     @State private var wallMoving = false
     @State private var wallTouched = false
     @State private var keyboardGoing = false
-    /// The wall's UIKit scroll view.
-    @State private var wallScroll = WallScroll()
+    /// The wall's UIKit scroll view, and where it is to stand: at a word's card from the first, with the app started by
+    /// that word's widget.
+    @State private var wallScroll = WallScroll(at: Launch.link?.word)
     /// Where the navigation bar ends, for the empty wall to sit centred under it.
     @State private var wallTop: CGFloat = 0
     private let cloudSync = CloudSync.shared
     @State private var showingSettings = false
     @State private var showingReview = false
     @State private var showingAI = false
-    /// What stands between a new word and AI: agreeing to it, points, or a key. What was typed stays in the field.
-    @State private var gate: AIGate?
     /// The card to scroll into view next.
     @State private var revealTarget: UUID?
     /// Cards on their way out, fading where they stand before the wall closes the gap.
     @State private var leaving: Set<UUID> = []
-    /// Cards taken off the wall by their menu's Delete whose words are not yet deleted: the menu's copy of the card,
-    /// dissolving, still shows the word.
+    /// Cards taken off the wall whose words are not yet deleted: the others are closing the gaps, or the menu one was
+    /// deleted from dissolves its copy of the card, which still shows the word.
     @State private var removed: Set<UUID> = []
     /// A card the wall has just shown for what was typed, given one gentle press so the eye finds it.
     @State private var nudged: UUID?
-    /// What was last typed and taken for a card already on the wall: typed again at once, it is added after all.
-    @State private var redirected: String?
     /// Whether the bar is asking to delete the picked cards: its trash opened into the question.
     @State private var confirmingDelete = false
     /// While the wall is picking cards to delete together, the cards picked so far; nil otherwise.
@@ -103,8 +185,9 @@ struct HomeView: View {
     /// With room to spare (iPhone Duo opened, its inner screen), the word whose page stands beside the wall, one more
     /// level shown at once, as Mail shows a message beside its list: Apple's own advice for the inner screen, rather
     /// than the wall stretched to it, two cards filling it (user, 2026-10-31: "按照你推荐的来吧"). Nil for the wall's
-    /// first word, until another is picked.
-    @State private var besideID: UUID?
+    /// first word, until another is picked; or the word whose widget the app is started by, before which the first one's
+    /// page was seen (found 2026-12-25).
+    @State private var besideID: UUID? = Launch.link?.word
     /// The word showing on a page opened over the wall, kept for the phone being opened (`besideID` then), and kept
     /// where setting it redraws nothing: kept in `besideID` as the page appeared, it redrew the wall just as the card
     /// began to zoom open, and on the phone the zoom stopped where it started, the page's buttons along the foot of the
@@ -112,38 +195,59 @@ struct HomeView: View {
     @State private var reading = Reading()
     /// A word's page covering the screen, tabs and all, where the app has tabs and no room beside the wall (`wordsPage`).
     @State private var covering: Word?
-    /// The card that page zooms out of and closes back into: the word it shows, as it is turned (`ZoomingCover`).
+    /// The card that page zooms out of and closes back into: the word it shows, as it is turned (`ZoomsFromWall`).
     @State private var zooming = Zooming()
+    /// Whether the word's conversation covers its page, for the page over the wall; and the word whose conversation was
+    /// opened from the page beside it. Kept here for it to go on as the phone is opened or closed (`movePage`).
+    @State private var chatOver = false
+    @State private var asking: Word?
+    /// The deck Ask AI handed over that is reviewed over the tabs. Kept here, as a word's page is (`covering`), for it to
+    /// go on as the phone is opened or closed: whatever covers the screen hangs outside the tabs.
+    @State private var dealt: Chat.Deck?
+    /// What a widget leads to, once what covers the tabs has gone (`showTabs`).
+    @State private var leadsTo: URL?
 
     final class Reading {
         var id: UUID?
     }
 
-    /// Watched by the cover alone (`ZoomingCover`), so turning the page redraws nothing but the zoom's source.
+    /// Watched by the cover and the cards' stand-ins alone (`ZoomsFromWall`, `ZoomStandIns`), so turning the page redraws
+    /// nothing but the zoom's source.
     @Observable final class Zooming {
         var id: UUID?
+        /// The word and those on either side of it, which the page may be turned to: each has a stand-in.
+        var near: [UUID] = []
     }
-    /// The width the wall and the page beside it share.
+    /// The width of the window.
     @State private var width: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var widthClass
-    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.verticalBar) private var verticalBar
+    @Environment(\.columnEdge) private var columnEdge
+    @Environment(\.addInColumn) private var addInColumn
     @Environment(\.scenePhase) private var scenePhase
     /// The layout the app last had on the screen, or first had if it hasn't been there yet (`layout`).
     @State private var shownLayout: Layout?
-    /// The tab showing, with room for tabs (`tabbed`).
-    @State private var place: Place = .words
+    /// The tab showing, with room for tabs (`tabbed`): review from the first, with the app started by the widget of its
+    /// ring. Gone to as the app came up, review grew out of the corner of the screen, in the system's own animation, the
+    /// wall there for a moment before it (found 2026-12-25).
+    @State private var place: Place = Launch.link?.host() == "review" ? .review : .words
     /// With the bars down the side, whether the field is out, called up by Add a Word there: it is the field alone,
     /// over the keyboard, as Settings' search comes out of its button there, and goes back into it once put away empty.
     @State private var adding = false
     /// Each Add a Word: the field takes the keyboard at each (`InputBar.summons`).
     @State private var summons = 0
-    /// Add a Word taken out of the bar beside a page for a moment, to be put back (`onChange(of: beside)`).
-    @State private var columnAddWithdrawn = false
-    /// `summons` as the keyboard set off down: Add a Word tapped again as it went brings it back up, and the field stays.
-    @State private var summonsAsKeyboardWent = 0
-
-    private let lexicographer = Lexicographer.shared
+    /// `summons` as the keyboard last set off down, and when that was: Add a Word tapped again as it went brings it back
+    /// up, and the field stays.
+    @State private var keyboardWent = (summons: 0, at: Date.distantPast)
+    /// Where Add a Word stands on the screen when it is beside the tabs along its foot.
+    @State private var footCircle: CGRect?
+    /// Add a Word held down, to speak (`AddWordHold`).
+    @State private var hold = HoldToSpeak()
+    /// The word looked up in the system's dictionary, and what stands before AI, from the wall's More (`more`).
+    @State private var lookingUp: Word?
+    @State private var moreGate: AIGate?
+    @State private var reports = Reports()
 
     private var visibleWords: [Word] {
         // No pinning (dropped 2026-10-06): a new card always enters at the top, and the wall moves the same way each time.
@@ -169,18 +273,25 @@ struct HomeView: View {
         Group {
             if tabbed {
                 TabView(selection: Binding(get: { place }, set: go(to:))) {
-                    Tab("Words", systemImage: "square.grid.2x2", value: Place.words) {
+                    Tab(value: Place.words) {
                         wordsPage(shown)
+                    } label: {
+                        TabLabel(name: "Words", icon: Image(systemName: "square.grid.2x2"), showing: place == .words)
                     }
-                    Tab("Review", systemImage: "rectangle.stack", value: Place.review) {
+                    Tab(value: Place.review) {
                         ReviewView()
                             .environment(\.asTab, true)
                             .environment(\.addWord, addWord)
+                    } label: {
+                        TabLabel(name: "Review", icon: Image(systemName: "rectangle.stack"), showing: place == .review)
                     }
-                    Tab("Ask AI", systemImage: "sparkle", value: Place.ai) {
+                    Tab(value: Place.ai) {
                         ChatView(topic: .wall)
                             .environment(\.asTab, true)
                             .environment(\.addWord, addWord)
+                            .environment(\.openDeck, { dealt = $0 })
+                    } label: {
+                        TabLabel(name: "Ask AI", icon: Image(.ask), showing: place == .ai)
                     }
                 }
                 // With the tabs along the foot of the screen (iPhone Duo's inner screen held upright), Add a Word is a
@@ -191,11 +302,13 @@ struct HomeView: View {
                 // Across the whole screen, measured from its edges: set on the button alone, ignoring the safe area
                 // kept it inside it, 33 pt above the tabs' middle.
                 .overlay {
-                    if !verticalBar, !adding, covering == nil {
+                    if !verticalBar, !fieldForTabs, covering == nil, selection == nil {
                         ZStack(alignment: .bottomTrailing) {
                             Color.clear
                             AddWordButton(action: addWord)
-                                .labelStyle(FootCircle())
+                                .buttonStyle(FootCircle(hold: hold))
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { footCircle = $0 }
+                                .onDisappear { footCircle = nil }
                                 .padding(.trailing, WallMetrics.footCircleSide)
                                 .padding(.bottom, WallMetrics.footCircleBottom)
                         }
@@ -207,12 +320,31 @@ struct HomeView: View {
                 wordsPage(shown)
             }
         }
-        // What the app has on the screen, kept for while it isn't (`layout`); launched in the background, the first.
+        // The window's width, measured round all of it. Measured in the words page, it stayed the cover's while Ask AI
+        // was showing as iPhone Duo was opened, and Ask AI had the inner screen to itself, the tabs along its foot, as on
+        // one held upright (found 2026-12-25).
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width + $0.safeAreaInsets.leading + $0.safeAreaInsets.trailing
+        } action: {
+            // The first the app hears of another room, the wall still where it stood. Asked where that was once its own
+            // width had changed, iPhone Duo turned upright, the system had laid it out in between: from its end it came to
+            // stand a row short of it, the last word out of sight (found 2026-12-25).
+            wallScroll.keepPlace()
+            width = $0
+        }
+        .overlay { ZoomStandIns(zooming: zooming, zoom: zoom) }
+        .modifier(AddWordHold(hold: hold, circle: footCircle, covered: overTabs, add: add(said:)))
+        // What the app has on the screen, kept for the background (`layout`); launched in the background, the first.
         .onChange(of: screenLayout, initial: true) { _, layout in
-            if scenePhase == .active || shownLayout == nil { shownLayout = layout }
+            if scenePhase != .background && !losingTabs || shownLayout == nil { shownLayout = layout }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { shownLayout = screenLayout }
+            if phase != .background, !losingTabs { shownLayout = screenLayout }
+            if phase != .active { deleteRemoved() }
+        }
+        .task(id: losingTabs && scenePhase != .background) {
+            guard losingTabs, scenePhase != .background, (try? await Task.sleep(for: .seconds(0.5))) != nil else { return }
+            shownLayout = screenLayout
         }
         // Anything that covers the wall puts the keyboard away: a card's page, review, settings. The field keeps the
         // keyboard through Return, so it no longer goes when the field goes out of sight (user, 2026-10-07: "我怎么从
@@ -220,20 +352,89 @@ struct HomeView: View {
         .onChange(of: covered) { _, covered in
             if covered { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
         }
-        .sheet(isPresented: $showingSettings, onDismiss: resumePending) {
+        // A key entered, or points bought: the cards that waited for them are taken up.
+        .sheet(isPresented: $showingSettings, onDismiss: WallAdding.takeUpAll) {
             SettingsView()
         }
-        .sheet(item: $gate, onDismiss: resumePending) { gate in
-            // Agreed: the balance first, so a word that needs more points than are left asks for them.
-            AIGateSheet(gate: gate) { Task { await Points.shared.refresh(); submit() } }
+        // What stands between a new word and AI: agreeing to it, points, or a key. What was typed stays in the field.
+        .sheet(item: $wallAdding.gate, onDismiss: WallAdding.takeUpAll) { gate in
+            AIGateSheet(gate: gate) { if wallAdding.waitsInField { submit() } }
         }
+        .sheet(item: $moreGate, onDismiss: WallAdding.takeUpAll) { AIGateSheet(gate: $0) }
+        .sheet(item: $lookingUp) { SystemDictionaryView(term: $0.text).ignoresSafeArea() }
+        .modifier(AsksToReport(reports: reports))
         .fullScreenCover(isPresented: $showingReview) {
             ReviewView()
+                .modifier(ReadsVerticalBar())
         }
         // The whole screen, as a page of its own ("应该是直接做成全屏的").
         .fullScreenCover(isPresented: $showingAI) {
             ChatView(topic: .wall)
+                .modifier(ReadsVerticalBar())
         }
+        // Opened or closed (iPhone Duo): a page open over the wall stands beside it once there is room, and a page
+        // picked beside the wall goes over it once there isn't, so the reading goes on where it was.
+        // At once, with no push or pop to watch: the screen is turning anyway. Popped with its zoom as the phone opened,
+        // the page opened on the cover stayed over the wall, the stack keeping it, as well as standing beside it (user,
+        // 2026-10-31: "左右都是这张卡片"). The page beside is the word that was showing (`onCurrent`), not only the one
+        // opened.
+        //
+        // Not under a conversation: it stays as it is, what was typed in it with it, and the page under it moves once it
+        // closes.
+        //
+        // This and what covers the screen hang here, outside the tabs. On the wall inside them, a page open as the phone
+        // was opened was brought up a second time in the middle of the turn, and it and everything after it lay on its
+        // side (2026-12-22, `losingTabs`).
+        .onChange(of: beside) { _, beside in
+            guard !chatOver, asking == nil else { return }
+            if beside {
+                // In an update of its own: in this one, with all else the turning changes, "without animation" was lost,
+                // and the page was seen going back into its card, over the wall with that same page beside it (found
+                // 2026-12-25).
+                Task { if hasRoomBeside { movePage(beside: true) } }
+            } else if !tabbed || place == .words && !adding {
+                // Closed on another tab, that tab stays: the page beside the wall doesn't come over review. Nor over the
+                // field while it is out: turned upright or closed halfway through a word, the phone had the page of the
+                // one before it over the field, and the keyboard gone (found 2026-12-25).
+                movePage(beside: false)
+            }
+        }
+        .onChange(of: besideID) { _, id in reading.id = id }
+        // A word deleted on another device takes its page with it: at once, there being no card left for it to close into
+        // (`stand`).
+        .onChange(of: words.count) {
+            let gone = { (id: UUID?) in id != nil && !words.contains { $0.id == id } }
+            withoutAnimation {
+                if gone(asking?.id) { asking = nil }
+                guard covering != nil || !path.isEmpty, gone(reading.id) else { return }
+                chatOver = false
+                covering = nil
+                path = []
+            }
+        }
+        .fullScreenCover(item: Binding(get: { asking }, set: { word in
+            // Closed up since, its page comes over the wall next: at once, rather than after the wall has been seen.
+            if word == nil, !hasRoomBeside { withoutAnimation { asking = nil } } else { asking = word }
+        }), onDismiss: {
+            if leadsTo != nil { return showTabs() }
+            // Not over review, which a widget may have closed it for (`open`).
+            if !hasRoomBeside, place == .words, !showingReview { movePage(beside: false) }
+        }) { word in
+            ChatView(topic: .word(word))
+                .modifier(ReadsVerticalBar())
+        }
+        // With tabs (iPhone Duo's cover), a word's page opened over the whole screen, tabs and all, as a page a level
+        // down covers the one it was opened from, out of its card and back into it, as review opens its own (user,
+        // 2026-11-01: "二级页面会把上一级页面给覆盖"). Pushed onto the wall instead, the tabs had to be hidden for it and
+        // shown again after, and on the phone they came back late, or not at all, or with the page's buttons left on
+        // the wall.
+        .fullScreenCover(item: $covering, onDismiss: {
+            chatOver = false
+            showTabs()
+        }) { word in
+            pageOverWall(word)
+        }
+        .modifier(DeckReview(deck: $dealt, onDismiss: showTabs))
         // The sample words, for a new wall, once what the user's iCloud holds has been looked at.
         .onChange(of: cloudSync.looked, initial: true) {
             guard cloudSync.looked, firstLaunch else { return }
@@ -242,6 +443,7 @@ struct HomeView: View {
         }
         .task {
             KeyboardWarmup.run()
+            UprightWindow.keep()
             SampleWords.refreshEntriesOnce(in: context)
             SampleWords.refreshImagesOnce(in: context)
             ImageMaintenance.trimStoredImagesOnce(in: context)
@@ -250,66 +452,90 @@ struct HomeView: View {
             // user's own words, which are not read).
             // (By whether a card has an entry at all: decoding every card's entry to ask took 11 ms of the launch.)
             Speech.shared.prepare(all: words.filter { $0.entryData != nil }.map(\.text))
-            resumePending()
+            wallAdding.stage = WallAdding.Stage(reveal: bring(_:), show: show(_:),
+                                                remove: { remove([$0], after: .zero) }, isOpen: isOpen(_:))
+            WallAdding.follow = follow(from:to:)
+            wallAdding.keep(in: context)
+            WallAdding.takeUpAll()
             await Points.shared.refresh()
             await debugLaunch()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            summonsAsKeyboardWent = summons
+            keyboardWent = (summons, .now)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
             putAwayField()
         }
+        // Given up with no keyboard on the screen to go with.
+        .onChange(of: KeyboardPresence.shared.isEnding) { _, ending in
+            guard ending else { return }
+            keyboardWent = (summons, .now)
+            putAwayField()
+        }
         // The conversations opened from the wall and from its cards' pages put the words their answers offer on it, as
         // if typed into its field.
-        .environment(\.keepOnWall, { text in Task { await add(text) } })
+        .environment(\.keepOnWall, { text in Task { await wallAdding.add(text, words: words, in: context) } })
         // A widget tapped: its word's page, or review.
         .onOpenURL(perform: open)
     }
 
-    /// The wall, and the page of the word picked on it beside it when there is room.
+    /// The wall, and beside it when there is room the page of the word picked on it, the two on one ground with nothing
+    /// drawn between them, as Siri has its own wall beside a conversation there (user, 2026-12-25: "你看看人家 Siri"). Ask
+    /// AI stood there too for a day, in the page's place: it has the screen to itself ("问 AI 的那个页面的话，你也不应该和…
+    /// 左边的单词页放在一块儿吧").
     private func wordsPage(_ shown: [Word]) -> some View {
         let besideWord = beside ? shown.first { $0.id == besideID } ?? shown.first : nil
-        return HStack(spacing: 0) {
-            wall(shown, besideWord: besideWord)
-                .frame(width: beside ? Self.wallSide(of: width, asList: asList) : nil)
-            if let besideWord {
-                // A hairline between the two, as between a list and what it opens.
-                Rectangle()
-                    .fill(Color(.separator))
-                    .frame(width: 1 / displayScale)
-                    .ignoresSafeArea()
-                NavigationStack {
-                    WordPager(word: besideWord, neighbors: neighbors, beside: true, onShow: { word in
-                        besideID = word.id
-                        revealTarget = word.id
-                    }, onDelete: { deleted in
-                        // The next word's page in its place, as the card leaves the wall.
-                        let (previous, next) = neighbors(of: deleted)
-                        besideID = (next ?? previous)?.id
-                        remove([deleted], after: .zero)
-                    })
-                    // The column down the side is the page's, next to it: Add a Word goes there, over the tabs, and
-                    // Close while the field is out.
-                    .toolbar {
-                        if selection == nil, !columnAddWithdrawn {
-                            ToolbarItem(placement: .bottomBar) { AddWordButton(action: addWord) }
-                        }
-                    }
+        // One stack for the wall and the page beside it, with one set of buttons for both, which stay where they are as
+        // iPhone Duo is opened and closed. With a stack each, the buttons went from the one's bar to the other's: put there
+        // under a keyboard, the phone closed with the field out, More wasn't drawn and never came back, and Add a Word left
+        // an empty circle of glass at the foot of the wall (found 2026-12-25).
+        return NavigationStack(path: $path) {
+            HStack(spacing: 0) {
+                wall(shown, besideWord: besideWord)
+                    .frame(width: besideWord != nil ? WallMetrics.besidePage : nil)
+                if let besideWord {
+                    WordPager(word: besideWord, beside: true)
+                        .modifier(StandsAtOnce())
                 }
             }
+            // Off the screen in the system's picture of the cover, as wide as ever.
+            .padding(.leading, besideWord != nil ? WallMetrics.wall(beside: room) - WallMetrics.besidePage : 0)
+            .frame(maxWidth: .infinity)
+            // The More button sits in the navigation bar, where the word page has its own, so the two line up. The bar is
+            // never hidden: hiding it on the wall and showing it on the word page made the page's content jump at the end
+            // of the zoom, and lose its buttons after a back swipe let go halfway.
+            .toolbar { wallButtons(on: besideWord, empty: shown.isEmpty) }
+            .navigationDestination(for: Word.self) { word in
+                // Deleted from its page: back to the wall first, onto the card (about 0.15 s), which then leaves after a
+                // beat, so the eye has found it. Turned to another word, the wall behind keeps that word's card in view,
+                // for the page to close into.
+                // Out of its card, zoomed; out of a list's line, pushed, as lists open theirs: zoomed with no card to come
+                // out of, it grew from the middle of the screen.
+                // The word showing is the one to stand beside the wall if the phone is opened.
+                WordPager(word: word, zoom: asList ? nil : zoom, neighbors: neighbors,
+                          onShow: { revealTarget = $0.id },
+                          onDelete: { deleted in
+                              path.removeAll()
+                              remove([deleted], after: .milliseconds(300))
+                          },
+                          onCurrent: shows, chat: chatOverPage)
+            }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        // Called up from the column beside a page standing next to the wall, the field runs over the wall and the page
-        // both, out to the column with its Close, as Settings' search does there.
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in wallScroll.keepPlace() }
+        // Called up beside a page, the field stands in the middle over the keyboard, across the wall and the page both;
+        // with no keyboard on the screen, along the foot of the wall.
         .overlay {
             if beside, adding, selection == nil {
                 KeyboardRidingBar(restingGap: WallMetrics.barInset - WallMetrics.homeIndicator,
-                                  raisedGap: WallMetrics.barInsetOverKeyboard, reachesColumn: verticalBar,
+                                  raisedGap: WallMetrics.barInsetOverKeyboard,
+                                  // Over the keyboard, which takes no notice of the column down the side.
+                                  reaches: fieldAtFoot ? nil : columnEdge,
+                                  widest: fieldAtFoot ? WallMetrics.besidePage : WallMetrics.widestField,
+                                  leads: fieldAtFoot,
                                   onTouch: { wallScroll.carrier?.carry() }) {
                     InputBar(text: $input, onSubmit: submit, onReview: openReview, onAI: openAI,
                              onBeginEditing: { wallScroll.carrier?.carry() }, alone: true,
-                             closeInColumn: verticalBar, summons: summons)
+                             restingInset: WallMetrics.besideMargin, summons: summons)
                 }
                 .ignoresSafeArea()
                 // Gone at once once put away: it faded as the keyboard went down (`InputBar.alone`), and lingering for a
@@ -318,71 +544,92 @@ struct HomeView: View {
             }
         }
         .animation(.smooth(duration: 0.3), value: adding)
-        // Opened or closed (iPhone Duo): a page open over the wall stands beside it once there is room, and a page
-        // picked beside the wall goes over it once there isn't, so the reading goes on where it was.
-        // At once, with no push or pop to watch: the screen is turning anyway. Popped with its zoom as the phone opened,
-        // the page opened on the cover stayed over the wall, the stack keeping it, as well as standing beside it (user,
-        // 2026-10-31: "左右都是这张卡片"). The page beside is the word that was showing (`onCurrent`), not only the one
-        // opened.
-        .onChange(of: beside) { _, beside in
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            let covered = covering != nil
-            withTransaction(transaction) {
-                if beside {
-                    if let id = reading.id { besideID = id }
-                    path = []
-                    covering = nil
-                } else if let id = besideID, let word = words.first(where: { $0.id == id }) {
-                    openOverWall(word)
-                }
-            }
-            // A page that covered the inner screen held upright, put away as it is turned on its side: the column down
-            // the side came back without the page beside the wall's Add a Word, and laying the window out again didn't
-            // bring it (2026-12-16). Taken out of the bar and put back once the cover has gone, it is there.
-            if beside, covered {
-                Task {
-                    try? await Task.sleep(for: .seconds(0.6))
-                    columnAddWithdrawn = true
-                    try? await Task.sleep(for: .milliseconds(50))
-                    columnAddWithdrawn = false
-                }
-            }
+    }
+
+    /// A word's page over the wall (`covering`). The zoom is set on the cover itself, as review sets its own: set on the
+    /// page inside it, the page came up from the foot of the screen and only closed into its card.
+    private func pageOverWall(_ word: Word) -> some View {
+        NavigationStack {
+            WordPager(word: word, neighbors: neighbors,
+                      onShow: { revealTarget = $0.id },
+                      onDelete: { deleted in
+                          covering = nil
+                          remove([deleted], after: .milliseconds(300))
+                      },
+                      onCurrent: shows, onBack: { covering = nil }, chat: chatOverPage)
+                .modifier(StandsAtOnce())
         }
-        // With tabs (iPhone Duo's cover), a word's page opened over the whole screen, tabs and all, as a page a level
-        // down covers the one it was opened from, out of its card and back into it, as review opens its own (user,
-        // 2026-11-01: "二级页面会把上一级页面给覆盖"). Pushed onto the wall instead, the tabs had to be hidden for it and
-        // shown again after, and on the phone they came back late, or not at all, or with the page's buttons left on
-        // the wall.
-        .fullScreenCover(item: $covering) { word in
-            // The zoom set on the cover itself, as review sets its own: set on the page inside it, the page came up
-            // from the foot of the screen and only closed into its card.
-            ZoomingCover(zooming: zooming, zoom: asList ? nil : zoom) {
-                NavigationStack {
-                    WordPager(word: word, neighbors: neighbors,
-                              onShow: { revealTarget = $0.id },
-                              onDelete: { deleted in
-                                  covering = nil
-                                  remove([deleted], after: .milliseconds(300))
-                              },
-                              onCurrent: {
-                                  reading.id = $0.id
-                                  zooming.id = $0.id
-                              },
-                              onBack: { covering = nil })
+        .modifier(ZoomsFromWall(zooming: zooming, zoom: asList ? nil : zoom))
+        .modifier(ReadsVerticalBar())
+    }
+
+    /// The conversation over the page that is over the wall. Closed with room beside the wall, the phone opened since, it
+    /// takes that page with it, sliding away off the wall and the page beside.
+    private var chatOverPage: Binding<Bool> {
+        Binding(get: { chatOver }, set: { open in
+            guard !open, hasRoomBeside else { return chatOver = open }
+            if covering == nil { chatOver = false }
+            movePage(beside: true, animated: true)
+        })
+    }
+
+    /// The page open over the wall goes beside it, or the one picked beside it goes over it.
+    private func movePage(beside: Bool, animated: Bool = false) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = !animated
+        withTransaction(transaction) {
+            if beside {
+                if let id = reading.id {
+                    besideID = id
+                    // Its card in sight beside it. As far down as it had been, the wall was cut across that card, or past
+                    // it: held upright it has more on the screen (found 2026-12-25). With no page open it stays where
+                    // it was.
+                    if covering != nil || !path.isEmpty { stand(at: id) }
                 }
+                path = []
+                covering = nil
+            } else if let word = words.first(where: { $0.id == besideID }) {
+                openOverWall(word)
+                // Wherever the wall had been scrolled to beside it.
+                stand(at: word.id)
             }
         }
     }
 
+    private func withoutAnimation(_ change: () -> Void) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction, change)
+    }
+
     /// A word's page over the wall: covering the screen where the app has tabs, pushed onto the wall where it hasn't.
     private func openOverWall(_ word: Word) {
-        if tabbed {
-            zooming.id = word.id
-            covering = word
-        } else {
-            path = [word]
-        }
+        chatOver = false
+        zooming.id = word.id
+        zooming.near = [word.id]
+        if tabbed { covering = word } else { path = [word] }
+    }
+
+    /// The page over the wall shows a word, opened or turned to: the one to stand beside the wall if the phone is opened,
+    /// and whose card the page closes into.
+    private func shows(_ word: Word) {
+        reading.id = word.id
+        zooming.id = word.id
+        let (previous, next) = neighbors(of: word)
+        zooming.near = [previous, word, next].compactMap { $0?.id }
+    }
+
+    /// The wall goes to the card of the word whose page is over it, at once, for the page to close back into: one opened
+    /// from anywhere but its card, by a widget or as iPhone Duo is closed; or to that of the page that comes to stand
+    /// beside it; and stays there while the room for the wall changes. With the card off the screen the system closes the
+    /// page by shrinking the wall behind it, and iPhone Duo's column of bars, no longer at the edge of the screen for that
+    /// moment, lay down along the wall's top and foot and stayed there, without Add a Word (found 2026-12-25).
+    private func stand(at id: UUID) {
+        // Not on to the card of a word the page had been turned to before, which the wall, out of the window under a page
+        // pushed onto it, had still to go to.
+        revealTarget = nil
+        wallScroll.keepPlace(.card(id))
+        standWhereKept()
     }
 
     /// The app's tabs where there is room for them (`tabbed`): the wall, review and Ask AI, and Add a Word at the end of
@@ -400,7 +647,14 @@ struct HomeView: View {
 
     /// Goes to a tab, putting the field away if it was out over the wall.
     private func go(to new: Place) {
-        if new != .words { adding = false }
+        #if DEBUG
+        FrameMeter.running?.mark("tab \(new)")
+        #endif
+        if new != .words {
+            KeyboardPresence.shared.isFieldOut = false
+            adding = false
+            deleteRemoved()
+        }
         place = new
     }
 
@@ -409,6 +663,7 @@ struct HomeView: View {
     /// second before its ✕, then the keyboard, and the field last of all), it read as four things happening one after
     /// another (user, 2026-10-31: "这个动画做得一点也不好").
     private func addWord() {
+        KeyboardPresence.shared.isFieldOut = true
         withAnimation(.smooth(duration: 0.35)) {
             place = .words
             adding = true
@@ -417,25 +672,63 @@ struct HomeView: View {
     }
 
     private func openReview() {
+        deleteRemoved()
         if tabbed { go(to: .review) } else { showingReview = true }
+    }
+
+    /// What covers the tabs gone, a page, a conversation or a deck, what a widget leads to comes. Switched while still
+    /// covered, the tabs came back along the foot of iPhone Duo's cover, and the bars' buttons along its top, and stayed
+    /// there (2026-12-22).
+    private func showTabs() {
+        guard let url = leadsTo, covering == nil, asking == nil, dealt == nil else { return }
+        leadsTo = nil
+        open(url)
     }
 
     private func openAI() {
         if tabbed { go(to: .ai) } else { showingAI = true }
     }
 
-    /// While the field is out with the bars down the side: Close, beside it over the keyboard, as Settings' search has
-    /// it there.
+    /// How many bars stand at the foot of the wall, one over another, for the cards to end above (`BarRoom`): the tabs,
+    /// or the field, or the field over the tabs; and none with the buttons down the side of the screen, when the cards go
+    /// on down to the home indicator, but for the field with no keyboard on the screen to ride (over one, it has its room
+    /// with the keyboard's). (The tabs along the foot of the inner screen held upright weren't counted, and lay over the
+    /// last cards: 2026-12-25.)
+    private var barsAtFoot: Int {
+        if verticalBar { fieldAtFoot ? 1 : 0 } else { fieldAtFoot ? 2 : 1 }
+    }
+
+    /// Whether the field called up by Add a Word is out with no keyboard on the screen (`KeyboardPresence.isElsewhere`).
+    private var fieldAtFoot: Bool { adding && KeyboardPresence.shared.isElsewhere }
+
+    /// Whether it is there in the place of Add a Word, where that stands beside the tabs along the foot of the screen and
+    /// comes back as it fades. A keyboard on the screen comes up over it instead, and shows it again as it goes.
+    private var fieldForTabs: Bool { fieldAtFoot && !KeyboardPresence.shared.isEnding }
+
     /// The keyboard down, the field called up by Add a Word goes with it: after the keyboard, so the field rides down
-    /// with it, fading (`InputBar.alone`), rather than vanishing as it sets off. What was typed stays for the next time.
+    /// with it, fading (`InputBar.alone`), rather than vanishing as it sets off; and not before it has faded, a keyboard
+    /// dragged down being gone as the finger lets go of it. What was typed stays for the next time.
+    ///
+    /// Not while it says something about its microphone, for which the keyboard goes by itself: the message went with the
+    /// field, unseen, so that what couldn't be written down was gone without a word (found 2026-12-22).
     private func putAwayField() {
-        guard adding, summons == summonsAsKeyboardWent else { return }
-        adding = false
+        Task {
+            try? await Task.sleep(for: .seconds(max(keyboardWent.at.timeIntervalSinceNow + 0.2, 0)))
+            let keyboard = KeyboardPresence.shared
+            if !SummonedField.isTypedInto, summons == keyboardWent.summons, Dictation.shared.telling == nil {
+                keyboard.isFieldOut = false
+                adding = false
+            }
+            if keyboard.isEnding { keyboard.end() }
+        }
     }
 
     /// Whether a word's page stands beside the wall rather than over it: at a regular width, iPhone Duo's inner screen.
     /// The cover screen and other iPhones open it over the wall, out of its card.
     private var beside: Bool { layout.beside }
+
+    /// The same, read when it is asked: `beside` stays as it was when a closure that reads it was made.
+    private var hasRoomBeside: Bool { shownLayout?.beside == true }
 
     /// Whether the app has tabs (`tabbed`) and a page beside the wall (`beside`).
     private struct Layout: Equatable {
@@ -449,330 +742,310 @@ struct HomeView: View {
         // 669 pt across, a regular width all the same, and a page beside the wall there had 329 pt, narrower than any
         // iPhone's, the wall's cards smaller than a phone's: there the wall takes the screen, three cards a row, and a
         // page covers it as on the cover screen, the way a split view keeps to one column on an iPad held upright.
-        let room = width > 0 ? width : Self.sceneWidth
-        return Layout(tabbed: verticalBar || widthClass == .regular,
-                      beside: widthClass == .regular && room >= WallMetrics.besideWidth)
+        Layout(tabbed: verticalBar || widthClass == .regular,
+               beside: widthClass == .regular && room >= WallMetrics.besideWidth)
     }
 
-    /// The window's width before the words page has been measured, so the first frame is laid out as the rest will be.
-    private static var sceneWidth: CGFloat {
-        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.effectiveGeometry.coordinateSpace.bounds.width }
-            .max() ?? 0
+    /// The window's width; before it has been measured, the scene's, so the first frame is laid out as the rest will be.
+    private var room: CGFloat {
+        guard width == 0 else { return width }
+        return UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.effectiveGeometry.coordinateSpace.bounds.width }.max() ?? 0
     }
 
-    /// The screen's layout while the app is on it, and the one it last had there while it isn't. Gone to the background
-    /// from iPhone Duo's inner screen, the app is laid out again at the cover's size for the system's picture of it
-    /// there, then back at its own. Taken as the phone being closed and opened again, that moved the page onto the wall
-    /// and back, and turned the wall's bar down the side and across again, which the window keeps for all its bars: the
-    /// app came back with its tabs along the foot of the screen, until touched (user, 2026-10-31: "回到主屏幕再返回这个
-    /// App的时候…Tab…变到了整个页面的正下方去了"). Closed or opened while away, the app takes the new layout as it comes back.
+    /// The screen's layout, and in the background the one the app last had on the screen. Gone there from iPhone Duo's
+    /// inner screen, the app is laid out again at the cover's size for the system's picture of it there, then back at its
+    /// own. Taken as the phone being closed and opened again, that moved the page onto the wall and back, and turned the
+    /// wall's bar down the side and across again, which the window keeps for all its bars: the app came back with its
+    /// tabs along the foot of the screen, until touched (user, 2026-10-31: "回到主屏幕再返回这个App的时候…Tab…变到了整个页面
+    /// 的正下方去了"). Closed or opened while away, the app takes the new layout as it comes back, before it is seen: kept
+    /// until the app was active, the inner screen's layout stood squeezed onto the cover for half a second (found
+    /// 2026-12-25).
     private var layout: Layout {
-        scenePhase == .active ? screenLayout : shownLayout ?? screenLayout
+        scenePhase != .background && !losingTabs ? screenLayout : shownLayout ?? screenLayout
     }
 
-    /// The wall's side when a page stands beside it: as wide as two cards of about the size an iPhone gives them, or as
-    /// a list, as Settings' sidebar there (320 pt), its lines needing no more. As wide as the cards, the list was a
-    /// large block of short lines, the words far from their Chinese (user, 2026-10-31: "View as List…占了一大块空间").
-    private static func wallSide(of width: CGFloat, asList: Bool) -> CGFloat {
-        asList ? 320 : min(max(width * 0.45, 340), 440)
-    }
+    /// Whether the screen has just stopped having room for tabs: they stay for half a second, to see if it goes on. As
+    /// iPhone Duo is opened, its bars leave the side about 0.15 s before the window widens, and the app, taken for a
+    /// phone's in between, lost its tabs and all in them and made them again: the wall's place, review's cards, and a
+    /// page or a conversation over them, brought up a second time as the window turned, after which it lay on its side
+    /// and no card opened any more (2026-12-22).
+    private var losingTabs: Bool { shownLayout?.tabbed == true && !screenLayout.tabbed }
 
-    /// The wall: its cards or its list, its bar and its menu; the word picked beside it, if one is, ringed.
+    /// The wall: its cards or its list, the word whose page stands beside it, if one does, ringed.
     private func wall(_ shown: [Word], besideWord: Word?) -> some View {
-        NavigationStack(path: $path) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    Group {
-                        if asList {
-                            VStack(alignment: .leading, spacing: 0) {
-                                // Beside a page, the list's name over it, as its own bar has no room for one.
-                                if beside {
-                                    Text("Words")
-                                        .font(.largeTitle.bold())
-                                        .padding(.horizontal, RowLight.capsuleInset)
-                                        .padding(.bottom, 6)
-                                }
-                                wordList(shown, besideWord: besideWord)
-                            }
-                            .padding(.bottom, 16)
-                            .transition(.opacity)
-                        } else {
-                            CardGrid(items: shown, spacing: WallMetrics.gap, leaving: leaving, dealing: dealing, nudged: nudged,
-                                     selection: selection, onSlide: slide(_:)) { word, cardWidth, selected in
-                                // A tap opens the card, or while the wall is picking cards, picks it or puts it back. One card
-                                // opens at a time: a second finger's card, let go of after, opened a page over the first.
-                                Button {
-                                    if selected != nil {
-                                        toggle(word)
-                                    } else if beside {
-                                        besideID = word.id
-                                    } else if path.isEmpty, covering == nil {
-                                        openOverWall(word)
-                                    }
-                                } label: {
-                                    WordCard(word: word, picked: word.id == besideWord?.id && selected == nil)
-                                        .matchedTransitionSource(id: word.id, in: zoom) { source in
-                                            // Tell the zoom where it lands: the card's own shape and colour,
-                                            // so it doesn't shrink into a square and snap at the end.
-                                            source
-                                                .background(Color(.secondarySystemGroupedBackground))
-                                                .clipShape(RoundedRectangle(cornerRadius: cardWidth * CardMetrics.radiusRatio, style: .continuous))
-                                        }
-                                        .overlay(alignment: .bottomTrailing) {
-                                            if let selected {
-                                                SelectionCheck(selected: selected, scale: cardWidth / CardMetrics.baseWidth)
-                                                    .transition(.blurReplace)
-                                            }
-                                        }
-                                }
-                                .buttonStyle(CardPressStyle { pressed in
-                                    if selected == nil { cardPress.press(word.id, pressed) }
-                                })
-                                .modifier(CardPressLock(press: cardPress, id: word.id, picking: selected != nil))
-                                .accessibilityAddTraits(selected == true ? .isSelected : [])
-                                // The long-press preview keeps the card's own corners instead of the system's default
-                                // smaller ones.
-                                .contentShape(.contextMenuPreview, CardShape())
-                                // Lifted as a card of its own rather than the card itself, so when Delete takes the card
-                                // off the wall, the lifted one still shows the word as it dissolves: lifting the card
-                                // itself, the lifted copy went blank the moment the card left.
-                                .contextMenu {
-                                    // Nothing while picking cards: a long press does nothing then.
-                                    if selected == nil { menu(for: word) }
-                                } preview: {
-                                    WordCard(word: word)
-                                        .frame(width: cardWidth, height: cardWidth / CardMetrics.aspect)
-                                }
-                                .id(word.id)
-                            }
-                            .padding(.leading, WallMetrics.margin)
-                            .padding(.trailing, verticalBar && !beside ? WallMetrics.towardColumn : WallMetrics.margin)
-                            .padding(.top, 3)
-                            .padding(.bottom, 16)
-                            .transition(.opacity)
+        // With no words there is no page to stand there: the wall has the screen, and its bar, to itself.
+        let paired = besideWord != nil
+        // Where Siri's two columns of cards begin one lower than the other on iPhone Duo. Level on other iPhones, under a
+        // bar of their own (the user's choice, 2026-10-05).
+        let staggers = paired || verticalBar
+        return ScrollViewReader { proxy in
+            ScrollView {
+                Group {
+                    if asList {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if verticalBar { ListName(title: Self.listTitle, beside: paired) }
+                            wordList(shown, besideWord: besideWord)
                         }
-                    }
-                    .background { ScrollViewProbe { wallScroll.found($0) } }
-                }
-                // A scroll view of its own for each, made as the wall turns from the one to the other: the list's name
-                // stands large over the list only in one made under it. Turned in the one there was, the name stood
-                // over the list's first words, as the list didn't move down under it.
-                .id(asList)
-                .transition(.opacity)
-                .safeAreaBar(edge: .top) {
-                    if beside { besideBar(empty: shown.isEmpty) }
-                }
-                // Beside a page, nothing kept on its trailing side for the column down the side of the screen, which
-                // the page stands against: the stack keeps the column's 84 pt there for whatever is in the tab, and
-                // the cards had 306 pt of the wall's 390, an empty strip beside them (user, 2026-10-31: "这个左侧边栏
-                // …变得巨小").
-                .ignoresSafeArea(.container, edges: beside ? .trailing : [])
-                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { inset in
-                    // While the keyboard is up SwiftUI may take from the top inset to make room for it: only a larger
-                    // value is the bar's own then (as in the conversation, `ChatView.top`).
-                    if keyboard.room == 0 || inset > wallTop { wallTop = inset }
-                }
-                .onChange(of: revealTarget) {
-                    guard let id = revealTarget else { return }
-                    revealTarget = nil
-                    reveal(id, with: proxy)
-                }
-            }
-            // A request whose headword turned out to be a card already on the wall turns into that card, as one
-            // recognised before anything is written does.
-            .onChange(of: lexicographer.merge) {
-                guard let merge = lexicographer.merge else { return }
-                lexicographer.merge = nil
-                if let word = words.first(where: { $0.id == merge.new }),
-                   let existing = words.first(where: { $0.id == merge.existing }) {
-                    become(word, existing)
-                }
-            }
-            // A light tick as each card is picked or put back, and as a card already on the wall is shown.
-            .sensoryFeedback(.selection, trigger: selection) { old, new in old != nil && new != nil }
-            .sensoryFeedback(.impact(weight: .light), trigger: nudged) { _, new in new != nil }
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            // The wall makes its own room under its last cards: the home indicator's and the bar's (`BarRoom`), and the
-            // keyboard's while it is up (`KeyboardRoom`), set when the keyboard says it is coming or has gone, never as
-            // it moves. Left to SwiftUI, the wall was laid out again on every frame of a keyboard dragged by a finger,
-            // and shook by up to 11 pt, then jumped as the keyboard let go (measured on the phone, 2026-10-09: "这是其他
-            // 情况"); and even the home indicator's room, left to SwiftUI, changed as a dragged keyboard neared the
-            // bottom, which threw a wall pulled past its top straight back up under the finger (measured in the
-            // simulator: −378 to −116 in one frame).
-            .safeAreaInset(edge: .bottom) { BarRoom(keyboard: keyboard, bar: !tabbed || adding) }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
-                // Not for another page's keyboard over the wall (Ask AI's, a word's question), which the wall would
-                // otherwise be laid out again for, out of sight, just as that keyboard takes the main thread.
-                guard !covered else { return }
-                // At once: the room comes in under the keyboard, before it has moved.
-                keyboardGoing = false
-                keyboard.room = keyboardRoom(for: note)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
-                keyboardGoing = true
-                giveUpKeyboardRoom(alongKeyboard: note)
-            }
-            .scrollTargetBehavior(GlideTargetReader { wallScroll.carrier })
-            .onScrollPhaseChange { old, phase in
-                WallLog.note("phase \(old) -> \(phase)")
-                wallMoving = phase != .idle
-                wallTouched = phase == .interacting
-                if wallTouched { wallScroll.carrier?.drop() }
-                // Let go of as the keyboard goes down: on through the hold its putting away makes (`carryRelease`),
-                // before the keyboard's room goes, to rest short of where the wall will end without it.
-                if old == .interacting && !wallTouched, let scrollView = wallScroll.view {
-                    wallScroll.carrier?.carryRelease(end: endWithoutKeyboardRoom(scrollView))
-                }
-                if keyboardGoing { giveUpKeyboardRoom() }
-            }
-            // Dragged down into the keyboard, the wall takes the keyboard down with the finger, at its top too (user,
-            // 2026-10-09: "卡片在顶部的时候，下滑的时候不跟手", when the keyboard waited there for the finger to let go).
-            .scrollDismissesKeyboard(.interactively)
-            // The gray runs on behind the keyboard. A plain colour background stops at the keyboard's top, and the
-            // window's white then shows in the keyboard's rounded corners and through its glass.
-            .background { Color(asList ? .systemBackground : .systemGroupedBackground).ignoresSafeArea() }
-            // A list has its name over it, as lists do, large until it is scrolled; the cards have none, as Siri's wall
-            // (user, 2026-10-18: "顶部的话是不是要跟正常的toolbar一样要有这个名字啊，否则是头上空空的感觉").
-            .navigationTitle(asList ? String(localized: "Words") : "")
-            .navigationBarTitleDisplayMode(asList ? .large : .inline)
-            // No room at the bottom but the wall's own (`BarRoom`), kept while picking cards, when the bar is gone, so the
-            // wall doesn't move as picking starts and ends.
-            .ignoresSafeArea(.all, edges: .bottom)
-            // Our own bar rather than the system's bottom search field: this field adds, it never searches, and the
-            // search field insisted on a magnifying glass, a clear button beside our ✕ and a Search return key.
-            // While picking cards, nothing in its place: its buttons are at the top (`toolbar`). The bar rides the keyboard
-            // itself (`KeyboardRidingBar`), not the safe area, which moves on a curve of its own and left the bar ahead
-            // of the keys on the way up and behind them on the way down.
-            // With no cards, the empty wall, centred between the navigation bar and the input bar, and carried with them
-            // as the keyboard moves, in the keyboard's own animation (`fillsAbove`). Centred in the wall's own room, it
-            // jumped by half the keyboard in one frame as the keyboard set off, the room coming in at once (user,
-            // 2026-10-09: "在没有卡片时呼出addaword，空白placeholder会有诡异的弹跳"). It comes up as the last card goes
-            // and gives way as the first one comes in.
-            .overlay {
-                if shown.isEmpty {
-                    KeyboardRidingBar(restingGap: WallMetrics.barInset - WallMetrics.homeIndicator + WallMetrics.barHeight
-                                          + Self.emptyMargin,
-                                      raisedGap: WallMetrics.barInsetOverKeyboard + WallMetrics.barHeight + Self.emptyMargin,
-                                      fillsAbove: true, top: wallTop + Self.emptyMargin) {
-                        EmptyWall()
-                    }
-                    .ignoresSafeArea()
-                    // Faded, not blurred in: around the container, `.blurReplace` or `.allowsHitTesting(false)` (it lets
-                    // every touch through anyway) left its keyboard guide 52 pt off the keyboard, and a further 34 until
-                    // the keyboard had come once (measured in the simulator), so the empty wall rested higher.
-                    .transition(.opacity)
-                }
-            }
-            .animation(.smooth(duration: 0.5), value: shown.isEmpty)
-            .overlay {
-                if selection == nil, !tabbed || adding && !beside {
-                    // A gliding wall glides on through the keyboard's coming (`GlideCarrier`): taken over as the finger
-                    // comes down on the bar, so the glide is on the render server before the keyboard holds the main
-                    // thread (asked for only as the field took the keyboard, it got there after the hold), or then, if
-                    // the finger came down before the wall was let go of.
-                    KeyboardRidingBar(restingGap: WallMetrics.barInset - WallMetrics.homeIndicator,
-                                      raisedGap: WallMetrics.barInsetOverKeyboard, reachesColumn: verticalBar,
-                                      onTouch: { wallScroll.carrier?.carry() }) {
-                        InputBar(text: $input, onSubmit: submit, onReview: openReview, onAI: openAI,
-                                 onBeginEditing: { wallScroll.carrier?.carry() }, alone: tabbed,
-                                 closeInColumn: verticalBar, summons: summons)
-                    }
-                    .ignoresSafeArea()
-                    // Alone, gone at once once put away, as beside a page (it has faded with the keyboard).
-                    .transition(tabbed ? .identity : .opacity)
-                }
-            }
-            .animation(.smooth(duration: 0.3), value: adding)
-            // What is being typed is asked about as soon as the typing pauses, so Return finds the answer in.
-            .onChange(of: input) {
-                lookahead.typed(input) { writtenCards }
-                severalAhead.typed(input)
-            }
-            // The More button sits in the navigation bar, where the word page has its own, so the two line up. The
-            // bar is never hidden: hiding it on the wall and showing it on the word page made the page's content
-            // jump at the end of the zoom, and lose its buttons after a back swipe let go halfway.
-            .toolbar {
-                if !beside {
-                    if let selection {
-                        // Picking cards: the way out at the top left, where every ✕ in the app is (user, 2026-10-09:
-                        // "左右叉叉都统一在左上角吧"; it stood where More is), and Delete at the top right, where the
-                        // conversation keeps its own ("删除按钮放到右上角？"; it was in a bottom bar, as in Photos).
-                        // Nothing else is needed (2026-10-07: "大道至简"; a Select All, a count and a confirmation had
-                        // made it fussy).
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button(role: .close, action: endSelecting)
-                        }
-                        ToolbarItem(placement: .topBarTrailing) { deleteButton(selection.count) }
+                        .id(Self.allWords)
+                        .padding(.bottom, 16)
+                        .transition(.opacity)
                     } else {
-                        ToolbarItem(placement: .topBarTrailing) { moreButton(empty: shown.isEmpty) }
-                        // Over the tabs, and left there while the field is out: the keyboard comes up over them both
-                        // and goes down off them, nothing in the column changing (taken away as the field came, the
-                        // tabs went in a single frame, and Close in Add's place came as an empty circle first).
-                        if tabbed {
-                            ToolbarItem(placement: .bottomBar) { AddWordButton(action: addWord) }
+                        CardGrid(items: shown, spacing: WallMetrics.gap, stagger: staggers ? WallMetrics.stagger : 0,
+                                 leaving: leaving, dealing: wallAdding.dealing, nudged: nudged,
+                                 selection: selection, onSlide: slide(_:)) { word, cardWidth, selected in
+                            // A tap opens the card, or while the wall is picking cards, picks it or puts it back. One card
+                            // opens at a time: a second finger's card, let go of after, opened a page over the first.
+                            Button {
+                                if selected != nil { toggle(word) } else { open(word, paired: paired) }
+                            } label: {
+                                WordCard(word: word, picked: word.id == besideWord?.id && selected == nil)
+                                    .matchedTransitionSource(id: word.id, in: zoom) { source in
+                                        // Tell the zoom where it lands: the card's own shape and colour,
+                                        // so it doesn't shrink into a square and snap at the end.
+                                        source
+                                            .background(Color(.secondarySystemGroupedBackground))
+                                            .clipShape(RoundedRectangle(cornerRadius: cardWidth * CardMetrics.radiusRatio, style: .continuous))
+                                            .shadow(color: CardRim.shadow(in: colorScheme), radius: 8, y: 3)
+                                    }
+                                    .overlay(alignment: .bottomTrailing) {
+                                        if let selected {
+                                            SelectionCheck(selected: selected, scale: cardWidth / CardMetrics.baseWidth)
+                                                .transition(.blurReplace)
+                                        }
+                                    }
+                            }
+                            .buttonStyle(CardPressStyle { pressed in
+                                if selected == nil { cardPress.press(word.id, pressed) }
+                            })
+                            .modifier(CardPressLock(press: cardPress, id: word.id, picking: selected != nil))
+                            .accessibilityAddTraits(selected == true ? .isSelected : [])
+                            // The long-press preview keeps the card's own corners instead of the system's default
+                            // smaller ones.
+                            .contentShape(.contextMenuPreview, CardShape())
+                            // Lifted as a card of its own rather than the card itself, so when Delete takes the card
+                            // off the wall, the lifted one still shows the word as it dissolves: lifting the card
+                            // itself, the lifted copy went blank the moment the card left.
+                            .contextMenu {
+                                // Nothing while picking cards: a long press does nothing then.
+                                if selected == nil { menu(for: word) }
+                            } preview: {
+                                WordCard(word: word)
+                                    .frame(width: cardWidth, height: cardWidth / CardMetrics.aspect)
+                            }
                         }
+                        .id(Self.allWords)
+                        .padding(.leading, paired ? WallMetrics.besideMargin
+                                 : columnEdge == .leading ? WallMetrics.towardColumn : WallMetrics.margin)
+                        .padding(.trailing, paired ? WallMetrics.besideMargin
+                                 : columnEdge == .trailing ? WallMetrics.towardColumn : WallMetrics.margin)
+                        .padding(.top, paired ? WallMetrics.besideMargin : 3)
+                        .padding(.bottom, 16)
+                        .transition(.opacity)
                     }
                 }
+                .background { ScrollViewProbe { wallScroll.found($0) } }
             }
-            // Beside a page, the wall's own bar instead (`besideBar`), the column down the side being the page's.
-            .toolbar(beside ? .hidden : .automatic, for: .navigationBar)
-            .navigationDestination(for: Word.self) { word in
-                // Deleted from its page: back to the wall first, onto the card (about 0.15 s), which then leaves
-                // after a beat, so the eye has found it. Turned to another word, the wall behind keeps that word's
-                // card in view, for the page to close into.
-                // Out of its card, zoomed; out of a list's line, pushed, as lists open theirs: zoomed with no card to come
-                // out of, it grew from the middle of the screen.
-                // The word showing is the one to stand beside the wall if the phone is opened.
-                WordPager(word: word, zoom: asList ? nil : zoom, neighbors: neighbors,
-                          onShow: { revealTarget = $0.id },
-                          onDelete: { deleted in
-                              path.removeAll()
-                              remove([deleted], after: .milliseconds(300))
-                          },
-                          onCurrent: { reading.id = $0.id })
+            // A scroll view of its own for each, made as the wall turns from the one to the other: the list's name
+            // stands large over the list only in one made under it (`turnWall`). Turned in the one there was, the name
+            // stood over the list's first words, as the list didn't move down under it.
+            .id(asList)
+            .transition(.opacity)
+            // Beside a page, from the very top of the screen, its margin the same there as at the side: the stack keeps 24 pt
+            // free over whatever is in it, its buttons being down the side of the screen.
+            .ignoresSafeArea(.container, edges: paired ? .top : [])
+            // Laid out for another room, it stands where it stood (`WallScroll.kept`): at once, as the app, started by a
+            // word's widget, is drawn before anything else is done, the wall at its top for a moment; and again once
+            // the frame is done, as of three rooms in one frame SwiftUI tells of the first two, and turned back from
+            // upright, iPhone Duo had its wall a quarter of its words too far down. Never moved there by SwiftUI's
+            // `scrollTo`: that comes in a later turn of its own, and took a list from the line of the word being read
+            // back to where the list had stood (all found 2026-12-25).
+            .onScrollGeometryChange(for: CGSize.self) {
+                CGSize(width: $0.contentSize.width, height: $0.contentSize.height - $0.containerSize.height)
+            } action: { _, _ in
+                standWhereKept()
+                DispatchQueue.main.async { standWhereKept() }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { wallTop = $0 }
+            .onChange(of: revealTarget) {
+                guard let id = revealTarget else { return }
+                revealTarget = nil
+                reveal(id, with: proxy)
             }
         }
+        // A light tick as each card is picked or put back, and as a card already on the wall is shown.
+        .sensoryFeedback(.selection, trigger: selection) { old, new in old != nil && new != nil }
+        .sensoryFeedback(.impact(weight: .light), trigger: nudged) { _, new in new != nil }
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        // The wall makes its own room under its last cards: the home indicator's and the bar's (`BarRoom`), and the
+        // keyboard's while it is up (`KeyboardRoom`), set when the keyboard says it is coming or has gone, never as
+        // it moves. Left to SwiftUI, the wall was laid out again on every frame of a keyboard dragged by a finger,
+        // and shook by up to 11 pt, then jumped as the keyboard let go (measured on the phone, 2026-10-09: "这是其他
+        // 情况"); and even the home indicator's room, left to SwiftUI, changed as a dragged keyboard neared the
+        // bottom, which threw a wall pulled past its top straight back up under the finger (measured in the
+        // simulator: −378 to −116 in one frame).
+        .safeAreaInset(edge: .bottom) {
+            BarRoom(keyboard: keyboard, bars: barsAtFoot, field: verticalBar, under: staggers ? WallMetrics.staggerRoom : 0)
+        }
+        .padding(.bottom, staggers ? -WallMetrics.staggerRoom : 0)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+            // Not for another page's keyboard over the wall (Ask AI's, a word's question), which the wall would
+            // otherwise be laid out again for, out of sight, just as that keyboard takes the main thread.
+            guard !covered else { return }
+            // At once: the room comes in under the keyboard, before it has moved.
+            keyboardGoing = false
+            keyboard.room = keyboardRoom(for: note)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+            keyboardGoing = true
+            giveUpKeyboardRoom(alongKeyboard: note)
+        }
+        .scrollTargetBehavior(GlideTargetReader { wallScroll.carrier })
+        .onScrollPhaseChange { old, phase in
+            WallLog.note("phase \(old) -> \(phase)")
+            wallMoving = phase != .idle
+            wallTouched = phase == .interacting
+            if wallTouched {
+                wallScroll.carrier?.drop()
+                wallScroll.kept = nil
+            }
+            // Let go of as the keyboard goes down: on through the hold its putting away makes (`carryRelease`),
+            // before the keyboard's room goes, to rest short of where the wall will end without it.
+            if old == .interacting && !wallTouched, let scrollView = wallScroll.view {
+                wallScroll.carrier?.carryRelease(end: endWithoutKeyboardRoom(scrollView))
+            }
+            if keyboardGoing { giveUpKeyboardRoom() }
+        }
+        // Dragged down into the keyboard, the wall takes the keyboard down with the finger, at its top too (user,
+        // 2026-10-09: "卡片在顶部的时候，下滑的时候不跟手", when the keyboard waited there for the finger to let go).
+        .scrollDismissesKeyboard(.interactively)
+        // The gray runs on behind the keyboard. A plain colour background stops at the keyboard's top, and the
+        // window's white then shows in the keyboard's rounded corners and through its glass. Beside a page, the page's
+        // own white, as Siri's wall is there: grey, it was a panel of its own next to a sheet of paper. White with no
+        // words yet too, for the first one's page to come in on.
+        .background { Color(asList || beside ? .systemBackground : .systemGroupedBackground).ignoresSafeArea() }
+        // A list has its name over it, as lists do, large until it is scrolled; the cards have none, as Siri's wall
+        // (user, 2026-10-18: "顶部的话是不是要跟正常的toolbar一样要有这个名字啊，否则是头上空空的感觉").
+        // With the bars down the side of the screen it is the list's own first line instead (`listName`).
+        .navigationTitle(asList && !verticalBar ? Self.listTitle : "")
+        .navigationBarTitleDisplayMode(asList && !verticalBar ? .large : .inline)
+        // No room at the bottom but the wall's own (`BarRoom`), kept while picking cards, when the bar is gone, so the
+        // wall doesn't move as picking starts and ends.
+        .ignoresSafeArea(.all, edges: .bottom)
+        // Our own bar rather than the system's bottom search field: this field adds, it never searches, and the
+        // search field insisted on a magnifying glass, a clear button beside our ✕ and a Search return key.
+        // While picking cards, nothing in its place: its buttons are at the top (`toolbar`). The bar rides the keyboard
+        // itself (`KeyboardRidingBar`), not the safe area, which moves on a curve of its own and left the bar ahead
+        // of the keys on the way up and behind them on the way down.
+        // With no cards, the empty wall, centred between the navigation bar and the input bar, and carried with them
+        // as the keyboard moves, in the keyboard's own animation (`fillsAbove`). Centred in the wall's own room, it
+        // jumped by half the keyboard in one frame as the keyboard set off, the room coming in at once (user,
+        // 2026-10-09: "在没有卡片时呼出addaword，空白placeholder会有诡异的弹跳"). It comes up as the last card goes
+        // and gives way as the first one comes in.
+        .overlay {
+            if shown.isEmpty {
+                KeyboardRidingBar(restingGap: WallMetrics.barInset - WallMetrics.homeIndicator + WallMetrics.barHeight
+                                      + Self.emptyMargin,
+                                  raisedGap: WallMetrics.barInsetOverKeyboard + WallMetrics.barHeight + Self.emptyMargin,
+                                  fillsAbove: true, top: wallTop + Self.emptyMargin) {
+                    EmptyWall(field: !tabbed)
+                }
+                .ignoresSafeArea()
+                // Faded, not blurred in: around the container, `.blurReplace` or `.allowsHitTesting(false)` (it lets
+                // every touch through anyway) left its keyboard guide 52 pt off the keyboard, and a further 34 until
+                // the keyboard had come once (measured in the simulator), so the empty wall rested higher.
+                .transition(.opacity)
+            }
+        }
+        .animation(.smooth(duration: 0.5), value: shown.isEmpty)
+        .overlay {
+            if selection == nil, !tabbed || adding && !beside {
+                // A gliding wall glides on through the keyboard's coming (`GlideCarrier`): taken over as the finger
+                // comes down on the bar, so the glide is on the render server before the keyboard holds the main
+                // thread (asked for only as the field took the keyboard, it got there after the hold), or then, if
+                // the finger came down before the wall was let go of.
+                // Over the tabs where they run along the foot, as Ask AI's field is; its Close in the column over the
+                // keyboard only, the tabs being there otherwise.
+                KeyboardRidingBar(restingGap: tabbed && !verticalBar ? ChatView.overTabBar
+                                      : WallMetrics.barInset - WallMetrics.homeIndicator,
+                                  raisedGap: WallMetrics.barInsetOverKeyboard,
+                                  reaches: fieldAtFoot ? nil : columnEdge,
+                                  widest: fieldAtFoot ? .infinity : WallMetrics.widestField,
+                                  onTouch: { wallScroll.carrier?.carry() }) {
+                    InputBar(text: $input, onSubmit: submit, onReview: openReview, onAI: openAI,
+                             onBeginEditing: { wallScroll.carrier?.carry() }, alone: tabbed,
+                             column: fieldAtFoot ? nil : columnEdge, summons: summons)
+                }
+                .ignoresSafeArea()
+                // Alone, gone at once once put away, as beside a page (it has faded with the keyboard).
+                .transition(tabbed ? .identity : .opacity)
+            }
+        }
+        .animation(.smooth(duration: 0.3), value: adding)
+        // What is being typed is asked about as soon as the typing pauses, so Return finds the answer in.
+        .onChange(of: input) { wallAdding.typed(input) { words } }
     }
 
-    /// Opens what a widget leads to (`cue://word/<id>`, `cue://review`), over whatever was open.
+    /// Opens what a widget leads to (`cue://word/<id>`, `cue://review`), over whatever was open. All at once, the app only
+    /// coming up: slid away in its own time, what was open was still going as the page came.
     private func open(_ url: URL) {
         guard url.scheme == "cue" else { return }
-        showingAI = false
-        showingSettings = false
-        gate = nil
-        selection = nil
+        withoutAnimation {
+            showingAI = false
+            showingSettings = false
+            wallAdding.gate = nil
+            selection = nil
+        }
+        // What covers the tabs goes first, and then this again (`showTabs`). A page closed into its card and the new one
+        // opened after took a second and a half; and one turned to another word since stayed at that, the wall's page
+        // being this one still.
+        guard dealt == nil, asking == nil, covering == nil else {
+            leadsTo = url
+            return withoutAnimation {
+                dealt = nil
+                asking = nil
+                covering = nil
+            }
+        }
         switch url.host() {
         case "review":
-            path = []
-            covering = nil
-            openReview()
+            withoutAnimation {
+                path = []
+                openReview()
+            }
         case "word":
-            guard let id = UUID(uuidString: url.lastPathComponent), let word = words.first(where: { $0.id == id })
-            else { return }
-            showingReview = false
-            if tabbed { place = .words }
-            if beside { besideID = id } else { openOverWall(word) }
+            guard let id = url.word, let word = words.first(where: { $0.id == id }) else { return }
+            withoutAnimation {
+                showingReview = false
+                path = []
+                if tabbed { place = .words }
+                // The one to stand beside the wall, now or once the phone is seen to have been opened since.
+                reading.id = id
+                if beside { besideID = id }
+            }
+            // The wall first, and then the page out of its card, as from a tap on it: with both at once there was no
+            // card yet to come out of. The page grew from the middle of the screen, the buttons down the side lying
+            // along its foot meanwhile, and on other iPhones closed into the middle too, or onto the wall's top if
+            // the app hadn't been running (found 2026-12-25). And not before the app has come up: laid out as it
+            // did, the page grew from nothing in the system's own animation, a word cut off after its third letter.
+            stand(at: id)
+            Task {
+                if UIWindow.shown?.windowScene?.activationState != .foregroundActive {
+                    let comings = NotificationCenter.default.notifications(named: UIScene.didActivateNotification)
+                    _ = await comings.first { _ in true }
+                }
+                try? await Task.sleep(for: .seconds(0.1))
+                if !hasRoomBeside { openOverWall(word) }
+            }
         default:
             break
         }
     }
 
     /// The keyboard's room under the wall's last cards (`BarRoom`): as far as the keyboard reaches above the home
-    /// indicator, and no further than what the wall is given over the keyboard holds, with the wall's top inset, the
-    /// bar's room and SwiftUI's 8 pt between the wall and its room. The wall is laid out in the height over the keyboard,
-    /// though it reaches under it, and what it needed beyond that height SwiftUI split between its top and its foot: on
-    /// iPhone Duo's short screens the cards went up by half of it as the keyboard came, and down as it went (cover:
-    /// 9 pt; user, 2026-11-01: "add a word的时候…卡片 list 也会跟着抖一下、往上推一下"). The last cards then stop a
-    /// little under the field there.
+    /// indicator.
     private func keyboardRoom(for note: Notification) -> CGFloat {
-        guard let window = UIWindow.shown else { return 0 }
-        let keyboard = window.keyboardHeight(note)
-        let wanted = max(keyboard - WallMetrics.homeIndicator, 0)
-        guard let scrollView = wallScroll.view else { return wanted }
-        let top = scrollView.convert(scrollView.bounds, to: window).minY + scrollView.adjustedContentInset.top
-        let bar = !tabbed || adding ? WallMetrics.barHeight + WallMetrics.barInsetOverKeyboard : 0
-        let holds = window.bounds.height - keyboard - top - WallMetrics.homeIndicator - bar - 8
-        return min(wanted, max(holds, 0))
+        max((UIWindow.shown?.keyboardHeight(note) ?? 0) - WallMetrics.homeIndicator, 0)
     }
 
     /// The keyboard is going: its room goes as soon as no finger is on the wall and the wall isn't pulled past its top,
@@ -807,16 +1080,22 @@ struct HomeView: View {
     /// Taken as it came out, past the top, a wall of a card or two jumped up as the ✕ put the keyboard away and then
     /// came down 220 pt below where it had stood, and stayed there (user's screen recording, 2026-10-10).
     private func endWithoutKeyboardRoom(_ scrollView: UIScrollView) -> CGFloat {
-        max(scrollView.end - keyboard.room, -scrollView.adjustedContentInset.top)
+        max(scrollView.end - BarRoom.room(keyboard: keyboard.room, field: verticalBar), -scrollView.adjustedContentInset.top)
     }
 
     /// Space between the empty wall's room and the bars above and below it.
     private static let emptyMargin: CGFloat = 16
 
     /// Whether another page covers the wall: a card's, review, settings, Ask AI.
-    private var covered: Bool {
-        !path.isEmpty || covering != nil || showingSettings || showingReview || showingAI || tabbed && place != .words
+    private var covered: Bool { !path.isEmpty || overTabs || tabbed && place != .words }
+
+    /// Whether another page covers the whole screen, tabs and all.
+    private var overTabs: Bool {
+        covering != nil || asking != nil || dealt != nil || showingSettings || showingReview || showingAI
     }
+
+    /// Whether the wall is on the screen.
+    private var wallShows: Bool { !tabbed || place == .words }
 
     /// Delete, for the picked cards; it waits for one to be picked. Deleting several asks first (user, 2026-10-07:
     /// "multi-select…点击删除之后，它应该问我们确定要删除吗"), the trash itself opening into the question ("删除的按钮
@@ -840,19 +1119,17 @@ struct HomeView: View {
             }
     }
 
+    /// The list's name.
+    private static let listTitle = String(localized: "Words")
+
     /// The wall as a list: a line for each word, opened, picked and deleted as its card is, and lifted by a long press
     /// into its card, with its menu.
     private func wordList(_ shown: [Word], besideWord: Word?) -> some View {
-        WordList(items: shown, sidebar: beside, leaving: leaving, dealing: dealing, nudged: nudged) { word in
+        let paired = besideWord != nil
+        return WordList(items: shown, sidebar: paired, leaving: leaving, dealing: wallAdding.dealing, nudged: nudged) { word in
             let selected = selection.map { $0.contains(word.id) }
             Button {
-                if selected != nil {
-                    toggle(word)
-                } else if beside {
-                    besideID = word.id
-                } else if path.isEmpty, covering == nil {
-                    openOverWall(word)
-                }
+                if selected != nil { toggle(word) } else { open(word, paired: paired) }
             } label: {
                 HStack(spacing: 12) {
                     if let selected {
@@ -860,7 +1137,7 @@ struct HomeView: View {
                     }
                     WordRow(word: word)
                 }
-                .padding(.horizontal, WordList<Word, EmptyView>.inset(sidebar: beside))
+                .padding(.horizontal, WordList<Word, EmptyView>.inset(sidebar: paired))
                 .contentShape(.rect)
                 // The line whose page stands beside the list, in the grey Settings' sidebar picks its line in.
                 .background {
@@ -869,57 +1146,101 @@ struct HomeView: View {
                     }
                 }
             }
-            .buttonStyle(RowPressStyle(sidebar: beside))
+            .buttonStyle(RowPressStyle(sidebar: paired))
             .accessibilityAddTraits(selected == true ? .isSelected : [])
+            // The card a long press lifts keeps a card's corners, as on the wall: in the system's smaller ones, each corner
+            // showed two edges, the lift's and the card's own (found 2026-12-25).
+            .contentShape(.contextMenuPreview,
+                          RoundedRectangle(cornerRadius: Self.liftedCard * CardMetrics.radiusRatio, style: .continuous))
             .contextMenu {
                 if selected == nil { menu(for: word) }
             } preview: {
                 WordCard(word: word)
-                    .frame(width: 240, height: 240 / CardMetrics.aspect)
+                    .frame(width: Self.liftedCard, height: Self.liftedCard / CardMetrics.aspect)
             }
-            .id(word.id)
         }
     }
 
-    /// Beside a page (iPhone Duo's inner screen), the wall's own bar: More, or while picking cards ✕ and Delete, where
-    /// its navigation bar has them on the cover. Drawn here, as the window keeps one setting for which way all its bars
-    /// run: turned across for the wall alone, the column down the side being the page's, it was taken for every bar now
-    /// and then, and the tabs ran along the foot of the screen, after the app had been away and as it was first opened
-    /// once installed (user, 2026-10-31: "Tab…变到了整个页面的正下方去了").
-    private func besideBar(empty: Bool) -> some View {
-        HStack {
-            if selection != nil {
-                Button("Close", systemImage: "xmark", action: endSelecting)
-            }
-            Spacer()
-            if let selection {
-                deleteButton(selection.count)
-            } else {
-                moreButton(empty: empty)
-            }
+    /// How wide a card a long press lifts out of the list.
+    private static let liftedCard: CGFloat = 240
+
+    /// Picking cards: the way out at the top left, where every ✕ in the app is (user, 2026-10-09: "左右叉叉都统一在左上角
+    /// 吧"; it stood where More is), and Delete at the top right, where the conversation keeps its own ("删除按钮放到右上
+    /// 角？"; it was in a bottom bar, as in Photos). Nothing else is needed (2026-10-07: "大道至简"; a Select All, a count
+    /// and a confirmation had made it fussy).
+    @ToolbarContentBuilder
+    private func pickingButtons(_ count: Int) -> some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button(role: .close, action: endSelecting)
         }
-        .labelStyle(BarCircle())
-        .buttonStyle(.plain)
-        // Where a navigation bar puts its buttons there, 48 pt down to their middles, and in line with the cards' sides.
-        .padding(.horizontal, WallMetrics.margin)
-        .padding(.top, 24)
-        .padding(.bottom, 6)
+        ToolbarItem(placement: .topBarTrailing) { deleteButton(count) }
     }
 
-    private func moreButton(empty: Bool) -> some View {
-        Menu {
-            // As Notes and Files offer theirs, first.
-            Section {
-                Button(asList ? "View as Cards" : "View as List", systemImage: asList ? "square.grid.2x2" : "list.bullet") {
-                    withAnimation(.smooth(duration: 0.3)) { asList.toggle() }
-                }
+    /// The wall's buttons, and with a word's page beside it that page's too: More, with Add a Word over the tabs down the
+    /// side of the screen; while cards are picked, ✕ and Delete in place of both.
+    ///
+    /// Add a Word is left there while the field is out: the keyboard comes up over them both and goes down off them,
+    /// nothing in the column changing (taken away as the field came, the tabs went in a single frame, and Close in Add's
+    /// place came as an empty circle first).
+    @ToolbarContentBuilder
+    private func wallButtons(on word: Word?, empty: Bool) -> some ToolbarContent {
+        if let selection {
+            pickingButtons(selection.count)
+        } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("More", systemImage: "ellipsis") { more(on: word, empty: empty) }
             }
-            Button("Select", systemImage: "checkmark.circle", action: startSelecting)
-                .disabled(empty)
-            Button("Settings", systemImage: "gearshape") { showingSettings = true }
-        } label: {
-            Label("More", systemImage: "ellipsis")
+            if tabbed, addInColumn {
+                ToolbarItem(placement: .bottomBar) { AddWordButton(action: addWord) }
+            }
         }
+    }
+
+    /// A word tapped on the wall: its page beside the wall, or over it.
+    private func open(_ word: Word, paired: Bool) {
+        #if DEBUG
+        FrameMeter.running?.mark("page \(word.text)")
+        #endif
+        if paired {
+            besideID = word.id
+        } else if path.isEmpty, covering == nil {
+            openOverWall(word)
+        }
+    }
+
+    /// The wall's More. Beside a word's page it is the page's too, what can be done with the word coming under its name,
+    /// as the Finder's does for what is picked: with one over the page as well, the screen had the same button twice
+    /// (user, 2026-12-25: "为什么在同一个页面上有两个、三个点儿的那个 ellipse 的按钮").
+    @ViewBuilder
+    private func more(on word: Word?, empty: Bool) -> some View {
+        if let word {
+            Section { wallMenu(empty: false, asRow: true) }
+            Section(word.text) {
+                WordActions(word: word, ask: {
+                    besideID = word.id
+                    asking = word
+                }, lookUp: { lookingUp = word }, stop: { moreGate = $0 }, report: { reports.asking = .card(word) },
+                            delete: { remove([word], after: .zero) })
+            }
+        } else {
+            wallMenu(empty: empty)
+        }
+    }
+
+    /// Turns the wall from cards into a list, or back. The list's name stands large over it only with the list at its
+    /// very top, and the list's new scroll view, made under a bar that had no name yet, began below that: its name came
+    /// in small, as if the list had been scrolled (seen 2026-12-25, on iOS 27.2). With the bars down the side of the screen
+    /// it is a line of the list's own (`listName`).
+    private func turnWall() {
+        withAnimation(.smooth(duration: 0.3)) { asList.toggle() }
+        // The new scroll view is there in the next turn of the run loop, not to be seen yet as it fades in.
+        if asList, !verticalBar { DispatchQueue.main.async { wallScroll.view?.toLargeTitle() } }
+    }
+
+    private func wallMenu(empty: Bool, asRow: Bool = false) -> WallMenu {
+        WallMenu(asList: asList, empty: empty,
+                 turn: turnWall,
+                 select: startSelecting, settings: { showingSettings = true }, asRow: asRow)
     }
 
     /// A single card goes at once, with nothing to confirm: only deleting several asks first (user, 2026-10-07: "单个
@@ -932,25 +1253,24 @@ struct HomeView: View {
             // the card had the menu put its copy back in its place and leave it there, still, for a second, over
             // the others moving under it (2026-10-07).
             let id = word.id
+            turnPage(from: [id])
             withAnimation(.smooth(duration: 0.5)) { _ = removed.insert(id) }
             Task {
                 // The word itself goes once the menu has let go of its copy, which shows the word until then: deleted
                 // at once, the copy went blank as it dissolved.
                 try? await Task.sleep(for: .seconds(1))
-                context.delete(word)
-                try? context.save()
-                removed.remove(id)
-                lexicographer.forgetGeneration(for: id)
-                Chats.shared.forget(id.uuidString)
+                deleteRemoved([id])
             }
         }
     }
 
-    /// The cards written so far, as `DuplicateCheck` weighs them.
-    private var writtenCards: [DuplicateCheck.Card] {
-        words.compactMap { word in
-            word.entry.map { DuplicateCheck.Card(id: word.id, headword: word.text, meaning: $0.summary, typed: word.request) }
-        }
+    /// Deletes the words of cards taken off the wall: a while later, or all of them as the wall is left, for review not
+    /// to deal one that is about to go (2026-12-22).
+    private func deleteRemoved(_ ids: Set<UUID>? = nil) {
+        let going = ids.map(removed.intersection) ?? removed
+        guard !going.isEmpty else { return }
+        WallAdding.delete(words.filter { going.contains($0.id) }, in: context)
+        removed.subtract(going)
     }
 
     /// The words before and after one on the wall, as it is ordered now.
@@ -961,183 +1281,40 @@ struct HomeView: View {
     }
 
     /// Anything typed becomes a card at the top of the wall, a new word's or the card the wall has for it, unless it is
-    /// a card's word for word: that card is shown where it is.
+    /// a card's word for word: that card is shown where it is (`WallAdding`). A new one waits in the field while the user
+    /// agrees to AI, tops up their points or enters a key.
     private func submit() {
-        let text = input
-        // A card the wall already has needs nothing of AI; a new one waits in the field while the user agrees to AI,
-        // tops up their points or enters a key.
-        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !typed.isEmpty, !words.contains(where: { $0.matches(typed) }), let stop = AIGate.check(needing: Points.newWord) {
-            // The keyboard goes, or the sheet's button rode up on it into the text.
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            gate = stop
-            return
-        }
-        let asked = lookahead.take(text)
-        let several = severalAhead.take(text)
-        input = ""
-        Task { await add(text, asked: asked, splitting: true, several: several) }
+        if wallAdding.submit(input, words: words, in: context) { input = "" }
     }
 
-    /// Adds what was typed as a new card at the top of the wall and starts its entry; a word the wall has a card for
-    /// already turns into that card there (`become`). Returns the new word, if it is one. `asked` is the question
-    /// about it that went out as it was typed (`lookahead`), if one did.
-    ///
-    /// Words that are a card's word for word (`Word.matches`: its English, what was first typed for it, or a meaning
-    /// in Chinese) add nothing: that card is shown where it is (user, 2026-10-07: "完全能匹配…那干嘛要新建这个卡片").
-    /// Anything else goes up at once as a new card, the user's words waiting on it as on any new card. Whether it is a
-    /// card the wall has in other words ("雨伞" for "umbrella") is known only a quarter of a second to a second later,
-    /// or, when the quick question isn't sure, once AI's headword comes, two or three seconds in; and then the card
-    /// becomes that one, rather than the wall taking the new one away again ("这种先加入再消失的状况，很不优雅"; "变成
-    /// 已有的那一张是一个好的思路"). Nothing is written or drawn for it until the quick answer is in. The same words typed
-    /// again straight after are written after all: the user meant something new.
-    ///
-    /// Typed into the field (`splitting`), several things asked for at once are a card each (user, 2026-10-18: "用户…
-    /// 自然语言输了好几个东西…是不是可以加好几张卡片"): the card that went up becomes the first of them, still showing what
-    /// was typed while it waits, and the rest come in after it one by one, in the order typed (`addRest`), as soon as
-    /// it is known what they are ("发出去之后再判断也没有问题…判断好了之后把剩余的卡多出来"; `SplitClient`). Ten at most.
-    /// Whether it is several is asked first, quickly, as the typing paused (`several`) or now; only for several is the
-    /// card held while what they are is written out. `createdAt` places the card on the wall, the newest first;
-    /// `revealing` scrolls the wall to it.
-    @discardableResult
-    private func add(_ typed: String, asked: Task<UUID?, Never>? = nil, splitting: Bool = false,
-                     several: Task<Bool, Never>? = nil, at createdAt: Date = .now,
-                     revealing: Bool = true) async -> Word? {
-        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        if let same = words.first(where: { $0.matches(text) }) {
-            if revealing { show(same.id) }
-            return nil
+    /// What was said with Add a Word held down goes up as if typed. Whether it is seen going up, on the wall, or as AI must
+    /// be agreed to or paid for first, waiting in the field meanwhile.
+    private func add(said: String) -> Bool {
+        guard wallAdding.submit(said, words: words, in: context) else {
+            input += (input.isEmpty ? "" : " ") + said
+            return true
         }
-        let cards = writtenCards
-        let word = Word(text: text, createdAt: createdAt)
-        word.request = text
-        context.insert(word)
-        try? context.save()
-        if revealing { revealTarget = word.id }
-        lexicographer.expect(word)
-        // Whether it is a card the wall has in other words: asked as it was typed (`lookahead`), or now, while it is
-        // asked whether it is several things.
-        var checking: Task<UUID?, Never>? = text == redirected ? nil
-            : asked ?? Task { try? await DuplicateCheck.card(for: text, among: cards) }
-        var request = text
-        var isSeveral = false
-        if splitting, SplitClient.mayHoldSeveral(text) {
-            if let several {
-                isSeveral = await several.value
-            } else {
-                isSeveral = (try? await SplitClient.isSeveral(text)) ?? false
-            }
-        }
-        if isSeveral {
-            var seen = Set<String>()
-            let items = ((try? await SplitClient.items(in: text)) ?? []).filter { seen.insert(EntryStyle.key($0)).inserted }
-            if items.count > 1 {
-                // This card is the first of them, still showing what was typed while it waits.
-                request = items[0]
-                checking?.cancel()
-                checking = request == redirected ? nil
-                    : Task { try? await DuplicateCheck.card(for: request, among: cards) }
-                lexicographer.keepShowing(text, for: word)
-                word.request = request
-                // The rest wait, rather than go up, while the user tops up their points.
-                if let stop = AIGate.check(needing: Points.newWord * Double(items.count)) {
-                    gate = stop
-                } else {
-                    addRest(Array(items.dropFirst()), after: word)
-                }
-                if let same = words.first(where: { $0.id != word.id && $0.matches(request) }) {
-                    checking?.cancel()
-                    become(word, same)
-                    return nil
-                }
-            }
-        }
-        return await settle(word, as: request, checking: checking) ? word : nil
+        return wallShows
     }
 
-    /// A new card's last step: it turns into the card the wall has for `request` in other words, if the question about
-    /// it (`checking`) says so; otherwise AI writes it. Whether it is a new word.
-    @discardableResult
-    private func settle(_ word: Word, as request: String, checking: Task<UUID?, Never>?) async -> Bool {
-        if let checking, let answer = await checking.value, let existing = words.first(where: { $0.id == answer }) {
-            redirected = request
-            become(word, existing)
-            return false
-        }
-        redirected = nil
-        // Whatever was typed, AI decides the headword: the card types it out when it comes.
-        lexicographer.write(word)
-        return true
+    /// Whether a word's page is open over the wall.
+    private func isOpen(_ id: UUID) -> Bool {
+        (covering != nil || !path.isEmpty) && reading.id == id
     }
 
-    /// The rest of several things typed at once, after the card that went up for the first, in the order typed and just
-    /// after it on the wall: the wall makes room for them all at once, and they come in one after another, a moment
-    /// apart (user, 2026-10-18: "逐个的加进去"). Added one at a time, the wall moved along for each, its cards crossing
-    /// over each other from one column to the other as many times. One the wall has already isn't added again.
-    private func addRest(_ items: [String], after first: Word) {
-        let cards = writtenCards
-        var added: [(word: Word, request: String)] = []
-        for item in items where !words.contains(where: { $0.matches(item) }) {
-            // A thousandth of a second older than the one before it: the wall puts the newest first.
-            let word = Word(text: item, createdAt: first.createdAt.addingTimeInterval(-0.001 * Double(added.count + 1)))
-            word.request = item
-            dealing[word.id] = Self.dealt * Double(added.count)
-            context.insert(word)
-            lexicographer.expect(word)
-            added.append((word, item))
+    /// A card makes way for the one that has its word now: the page beside the wall goes on to that one; a page open
+    /// over the wall closes back into the card, before it goes.
+    private func follow(from old: UUID, to new: UUID) {
+        if besideID == old { besideID = new }
+        if asking?.id == old { asking = nil }
+        if isOpen(old) {
+            covering = nil
+            path = []
+            chatOver = false
         }
-        try? context.save()
-        for (word, request) in added {
-            let checking: Task<UUID?, Never>? = request == redirected ? nil
-                : Task { try? await DuplicateCheck.card(for: request, among: cards) }
-            Task { await settle(word, as: request, checking: checking) }
-        }
-        Task {
-            try? await Task.sleep(for: .seconds(Self.dealt * Double(added.count) + 1))
-            for (word, _) in added { dealing[word.id] = nil }
-        }
-    }
-
-    /// How long after the one before it each of several cards typed at once comes in.
-    private static let dealt = 0.15
-
-    /// The card just added for what was typed turns into `existing`, the card the wall has for that word already: it
-    /// takes on that card's word, entry, picture and how well it is remembered, there at the top where it went up,
-    /// and they come in on it as on any new card, quickly (`Lexicographer.replay`); the old card leaves its place as a
-    /// deleted card does. A card whose picture is still being drawn goes up to the top itself instead, the new one
-    /// making way, so the picture lands on it.
-    private func become(_ word: Word, _ existing: Word) {
-        guard word.id != existing.id else { return }
-        if Illustrator.shared.isDrawing(existing) {
-            withAnimation(.smooth(duration: 0.45)) {
-                lexicographer.forgetGeneration(for: word.id)
-                existing.createdAt = word.createdAt
-                Chats.shared.forget(word.id.uuidString)
-                context.delete(word)
-            }
-            try? context.save()
-            show(existing.id)
-            return
-        }
-        let typed = lexicographer.generation(for: word)?.placeholder ?? word.request ?? word.text
-        word.text = existing.text
-        word.request = existing.request
-        word.entryData = existing.entryData
-        word.imageData = existing.imageData
-        word.recallData = existing.recallData
-        word.sentence = existing.sentence
-        word.source = existing.source
-        try? context.save()
-        Chats.shared.move(existing.id.uuidString, to: word.id.uuidString)
-        lexicographer.replay(word, typed: typed)
-        remove([existing], after: .zero)
     }
 
     #if DEBUG
-    /// Launch arguments for checking how generation looks: `-openWord <word>` opens the word's page; `-rehearseDrawing
-    /// <word> [-rehearseDelay s] [-rehearseWait s]` plays a drawing of a stored word for free; `-addWord <text>
-    /// [-openAfterAdd YES]` adds a word as if typed (it costs what a real word costs), opening its page at once.
     private static func firstTextField(in view: UIView?) -> UITextField? {
         guard let view else { return nil }
         if let field = view as? UITextField { return field }
@@ -1145,22 +1322,37 @@ struct HomeView: View {
         return nil
     }
 
+    /// Launch arguments for checking how the app looks: `-openWord <word>` opens the word's page, as a widget does, and
+    /// `-openLink cue://review` review, `-openWordAfter <seconds>` that long after the launch; `-rehearseDrawing <word>
+    /// [-rehearseDelay s] [-rehearseWait s]` plays a drawing of a stored word for free; `-addWord <text>
+    /// [-openAfterAdd YES]` adds a word as if typed (it costs what a real word costs), opening its page at once.
     private func debugLaunch() async {
-        // For checking how drawing looks without paying for one: `-openWord <word>` opens the word's page, and
-        // `-rehearseDrawing <word> -rehearseDelay <seconds>` plays a drawing of a stored word.
         let defaults = UserDefaults.standard
-        if let name = defaults.string(forKey: "openWord"), let word = words.first(where: { $0.text == name }) {
-            if beside { besideID = word.id } else { openOverWall(word) }
-        }
         // `-grantPoints <n>` gives the account n points, from a local server (`-serverURL`) that allows it.
         let granted = defaults.double(forKey: "grantPoints")
         if granted != 0, let request = try? CueServer.request("v1/dev/grant", json: ["points": granted], timeout: 10),
            let (_, response) = try? await URLSession.shared.data(for: request) {
             try? CueServer.check(response)
         }
+        // `-noteAccount YES` writes which points account this is to Documents/account.txt, for giving it points by hand;
+        // the next launch takes the note away.
+        let note = URL.documentsDirectory.appending(path: "account.txt")
+        if defaults.bool(forKey: "noteAccount") {
+            try? CueAccount.asKept.write(to: note, atomically: true, encoding: .utf8)
+        } else {
+            try? FileManager.default.removeItem(at: note)
+        }
         // `-openReview YES` opens review; `-openAI YES`, the wall's conversation.
         if defaults.bool(forKey: "openReview") { openReview() }
         if defaults.bool(forKey: "openAI") { openAI() }
+        let name = defaults.string(forKey: "openWord")
+        let word = name.flatMap { name in words.first { $0.text == name } }
+        if let link = word.map({ "cue://word/\($0.id.uuidString)" }) ?? defaults.string(forKey: "openLink"),
+           let url = URL(string: link) {
+            let wait = defaults.double(forKey: "openWordAfter")
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            open(url)
+        }
         // `-keyboardLoop <n>` brings the keyboard up and puts it away n times, for profiling it on the phone.
         let loops = defaults.integer(forKey: "keyboardLoop")
         if loops > 0 {
@@ -1190,6 +1382,21 @@ struct HomeView: View {
         }
         // `-perfWatch <seconds>` measures frame pacing that long with nothing scripted (with `-rehearseEntry`, while
         // a word is written); `-perfScroll <seconds>` flings through the wall and back that long (`PerfProbe`).
+        // `-perfTabs <n>` goes round the tabs n times meanwhile, and then to the pages of the next three cards.
+        let rounds = defaults.integer(forKey: "perfTabs")
+        if rounds > 0 {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                for tab in Array(repeating: [Place.review, .ai, .words], count: rounds).joined() {
+                    go(to: tab)
+                    try? await Task.sleep(for: .seconds(1.2))
+                }
+                for word in visibleWords.dropFirst().prefix(3) {
+                    open(word, paired: hasRoomBeside)
+                    try? await Task.sleep(for: .seconds(1.2))
+                }
+            }
+        }
         let watchSeconds = defaults.double(forKey: "perfWatch")
         if watchSeconds > 0 { await PerfScript.watch(seconds: watchSeconds, label: "watch") }
         let scrollSeconds = defaults.double(forKey: "perfScroll")
@@ -1274,7 +1481,7 @@ struct HomeView: View {
             for input in list.split(separator: "|").map(String.init) {
                 let start = Date.now
                 do {
-                    if let answer = try await DuplicateCheck.ask(input, among: writtenCards) {
+                    if let answer = try await DuplicateCheck.ask(input, among: WallAdding.writtenCards(words)) {
                         let top = answer.probabilities.prefix(3)
                             .map { "\($0.value) \(String(format: "%.2f", $0.probability))" }.joined(separator: ", ")
                         let ms = Int(Date.now.timeIntervalSince(start) * 1000)
@@ -1319,7 +1526,8 @@ struct HomeView: View {
         if let text = defaults.string(forKey: "addWord") {
             try? await Task.sleep(for: .seconds(3))
             // `-openAfterAdd YES` opens the new word's page at once, to watch its entry stream in.
-            if let word = await add(text, splitting: true), defaults.bool(forKey: "openAfterAdd") { openOverWall(word) }
+            let word = await wallAdding.add(text, words: words, in: context, splitting: true)
+            if let word, defaults.bool(forKey: "openAfterAdd") { openOverWall(word) }
         }
         // `-splitLab "a|b|c"`: what each of those, typed into the field, would be split into (`SplitClient`), noted in
         // the log, nothing added (it costs what the small model costs).
@@ -1341,28 +1549,17 @@ struct HomeView: View {
     private func debugLaunch() async {}
     #endif
 
-    /// Picks up cards still waiting for AI (the user's own words, or an entry without its picture yet) and pictures
-    /// that never got drawn: after a relaunch, or once a key has been added in Settings. Cards already being worked
-    /// on, or with no key, are skipped by `write` and `draw`.
-    private func resumePending() {
-        for word in words where !(word.entry?.isFinal ?? false) {
-            lexicographer.write(word)
-        }
-        // Asked of the store, which knows without opening a single picture: asked of each card, every picture on the wall
-        // was read from its file as the app started (36 ms of the main thread, and hundreds of megabytes read, for 376).
-        let unpictured = (try? context.fetch(FetchDescriptor<Word>(predicate: #Predicate { $0.imageData == nil }))) ?? []
-        #if DEBUG
-        if UserDefaults.standard.bool(forKey: "perfLaunch") { print("PERF words owed a picture: \(unpictured.count)") }
-        #endif
-        for word in unpictured {
-            Illustrator.shared.draw(word)
-        }
+    /// Brings the card for what was just typed into sight, and with room beside the wall its page there, whatever word
+    /// was picked before: that one's page stayed, next to the word just asked for (seen 2026-12-25).
+    private func bring(_ id: UUID) {
+        revealTarget = id
+        if hasRoomBeside { besideID = id }
     }
 
-    /// Shows a card already on the wall for what was typed: scrolled into view, then pressed once, lightly, as a tap
+    /// Shows a card already on the wall for what was typed: brought into sight, then pressed once, lightly, as a tap
     /// presses it.
     private func show(_ id: UUID) {
-        revealTarget = id
+        bring(id)
         Task {
             try? await Task.sleep(for: .milliseconds(350))
             withAnimation(.spring(duration: 0.2)) { nudged = id }
@@ -1376,19 +1573,28 @@ struct HomeView: View {
     /// its card) finish first. A card's menu's Delete doesn't come here: the menu dissolves the card itself.
     private func remove(_ doomed: [Word], after delay: Duration) {
         let ids = Set(doomed.map(\.id))
+        turnPage(from: ids)
         Task {
             try? await Task.sleep(for: delay)
             withAnimation(.smooth(duration: 0.3)) { leaving.formUnion(ids) }
             try? await Task.sleep(for: .milliseconds(240))
-            for word in doomed {
-                Chats.shared.forget(word.id.uuidString)
-                context.delete(word)
-            }
-            try? context.save()
+            // Off the wall first, its scroll view growing shorter as the gaps close: the words deleted outright, a wall
+            // that stood at its end was a row further down from one frame to the next (found 2026-12-25).
+            withAnimation(.smooth(duration: 0.5)) { removed.formUnion(ids) }
             leaving.subtract(ids)
-            // A card still being written kept its last look while it faded; what was coming in for it goes now.
-            for id in ids { lexicographer.forgetGeneration(for: id) }
+            // A card still being written kept its last look while it faded; what was coming in for it goes with it now.
+            try? await Task.sleep(for: .milliseconds(600))
+            deleteRemoved(ids)
         }
+    }
+
+    /// The page beside the wall goes with its word: the next one's comes in its place, or the last before it. With several
+    /// picked and deleted, or one from its own menu, it went to the wall's first word, wherever the wall stood (2026-12-25).
+    private func turnPage(from doomed: Set<UUID>) {
+        let shown = visibleWords
+        guard let index = shown.firstIndex(where: { $0.id == besideID && doomed.contains($0.id) }) else { return }
+        let stays = { (word: Word) in !doomed.contains(word.id) }
+        besideID = (shown[index...].first(where: stays) ?? shown[..<index].last(where: stays))?.id
     }
 
     // MARK: Picking cards
@@ -1443,61 +1649,148 @@ struct HomeView: View {
         remove(doomed, after: .zero)
     }
 
-    /// Scrolls the card into view: a card on the wall's first row to the top of the screen, one on its last row to the
-    /// bottom, and those between as far down the screen as their row is down the wall, which are always places the
-    /// wall can scroll to, with the card whole. The card itself comes in with the wall's own animation, and the others
-    /// slide to make room, which is all the eye needs: a bounce on top of that was dropped on 2026-10-06.
+    /// Scrolls the card into view: for a card on the wall's first row the wall to its top, for one on its last row to its
+    /// end, and for those between as far down as their row is down the wall, which are always places the wall can scroll
+    /// to, with the card whole, as far down the screen as down the wall. The card itself comes in with the wall's own
+    /// animation, and the others slide to make room, which is all the eye needs: a bounce on top of that was dropped on
+    /// 2026-10-06.
     ///
     /// Centred, a card on the first row asked for the wall to be pulled further down than its top (with the keyboard
     /// up, by about 60 pt), and once the wall stayed there, a strip of empty wall over the cards (user, 2026-10-08:
     /// "上面…多出来了一块，很奇怪吧"). Scrolled by as little as shows the card, the wall also moved 15 pt sideways, where
-    /// it stayed, as it can't be scrolled sideways back.
+    /// it stayed, as it can't be scrolled sideways back. The wall itself is what is scrolled, not the card to its place:
+    /// where the right column begins lower than the left, its first card at the top left the other half under the bar.
     private func reveal(_ id: UUID, with proxy: ScrollViewProxy) {
-        guard let index = visibleWords.firstIndex(where: { $0.id == id }) else { return }
-        // A list's rows are one word each; the cards' two.
-        let perRow = asList ? 1 : 2
-        let rows = (visibleWords.count + perRow - 1) / perRow
-        let place = rows > 1 ? Double(index / perRow) / Double(rows - 1) : 0
-        withAnimation(.smooth) { proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: place)) }
+        guard let place = place(of: id) else { return }
+        wallScroll.kept = nil
+        withAnimation(.smooth) { proxy.scrollTo(Self.allWords, anchor: UnitPoint(x: 0.5, y: place)) }
     }
+
+    /// The wall stands where it is to while the room for it changes.
+    private func standWhereKept() {
+        if let place = placeKept() { wallScroll.view?.place = place }
+    }
+
+    /// Where the wall is to stand while the room for it changes (`WallScroll.kept`): 0 its top, 1 its end; none if it may
+    /// stand where it comes to.
+    private func placeKept() -> CGFloat? {
+        switch wallScroll.kept {
+        // At its top it stays by itself, its name large over a list.
+        case .place(let place): place > 0 ? place : nil
+        case .card(let id): place(of: id)
+        case nil: nil
+        }
+    }
+
+    /// How far down the wall the row of a word's card is: 0 the first, 1 the last.
+    private func place(of id: UUID) -> CGFloat? {
+        guard let index = visibleWords.firstIndex(where: { $0.id == id }) else { return nil }
+        // A list's rows are one word each; the cards' two, or three across iPhone Duo's inner screen held upright. By the
+        // width the cards are laid out in, not the screen's: as the phone closes, the one is ahead of the other, and a
+        // card was looked for four to a row on a wall with two.
+        let room = wallScroll.view?.contentSize.width ?? width
+        let perRow = asList ? 1
+            : CardGrid<Word, EmptyView>.columns(for: room - 2 * WallMetrics.margin, spacing: WallMetrics.gap)
+        let rows = (visibleWords.count + perRow - 1) / perRow
+        return rows > 1 ? CGFloat(index / perRow) / CGFloat(rows - 1) : 0
+    }
+
+    /// The wall's words, all of them, as what is scrolled (`reveal`).
+    private static let allWords = "all words"
 }
 
 /// Whether the keyboard is up: from when it sets off up to when it sets off down, the change animated as the field
-/// called up alone fades with it (`InputBar.alone`). Watched from the app's launch: watched by the field itself, the
-/// field made by the first Add a Word on the phone was ready only after the keyboard had set off, never heard of it,
-/// and stayed unseen over the keyboard (user, 2026-10-31: "第一次点击的时候还有问题").
+/// called up alone fades with it (`InputBar.alone`); or whether that field is typed into with none along the foot of the
+/// screen (`isElsewhere`). Watched from the app's launch: watched by the field itself, the field made by the first Add a
+/// Word on the phone was ready only after the keyboard had set off, never heard of it, and stayed unseen over the
+/// keyboard (user, 2026-10-31: "第一次点击的时候还有问题").
 @Observable
 final class KeyboardPresence {
     static let shared = KeyboardPresence()
     private(set) var isUp = false
+    /// Whether the field is typed into with no keyboard along the foot of the screen: from one of the device's own, an
+    /// iPad's or one joined by Bluetooth, or one floating on an iPad. Add a Word's then stands at the foot of the screen
+    /// itself. The system tells of the keyboard's going just as such a field has taken it, and the field, put away with
+    /// the keyboard, was gone before it was seen: with a keyboard joined, Add a Word did nothing (found 2026-12-25).
+    private(set) var isElsewhere = false
+    /// Whether that is ending: given up, the field fades where it stands, and is put away once it has.
+    private(set) var isEnding = false
+    /// Whether Add a Word has its field out: not from just before it is put away.
+    @ObservationIgnored var isFieldOut = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+    /// The field has taken the keyboard, or given it up.
+    func isTypedInto(_ typed: Bool) {
+        if typed { isEnding = false } else if isElsewhere { withAnimation(.easeIn(duration: 0.2)) { isEnding = true } }
+    }
+
+    func end() {
+        isElsewhere = false
+        isEnding = false
+    }
 
     private init() {
         let center = NotificationCenter.default
         observers = [
-            center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { withAnimation(.easeOut(duration: 0.2)) { self?.isUp = true } }
+            center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    // Told of as coming, it can still stay under the foot of the screen, there being another.
+                    let shows = (UIWindow.shown?.keyboardHeight(note) ?? 0) > 0
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        self?.isUp = shows
+                        self?.isElsewhere = !shows && SummonedField.isTypedInto
+                    }
+                }
             },
             center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { withAnimation(.easeIn(duration: 0.2)) { self?.isUp = false } }
+            },
+            center.addObserver(forName: UIResponder.keyboardDidHideNotification, object: nil, queue: .main) { [weak self] _ in
+                // Looked at a moment later: dragged down by a finger, it is gone before the field has given it up.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(0.05))
+                    guard let self, !self.isUp, !self.isElsewhere, SummonedField.isTypedInto else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { self.isElsewhere = true }
+                }
             },
         ]
     }
 }
 
-/// A word's page covering the screen, zoomed out of the card of the word it shows and closed back into it, the card
+/// A word's page covering the screen zooms out of the card of the word it shows and closes back into it, the card
 /// following the page as it is turned (`HomeView.covering`); without a zoom (the wall as a list), the cover's own rise.
-struct ZoomingCover<Content: View>: View {
+struct ZoomsFromWall: ViewModifier {
     let zooming: HomeView.Zooming
     let zoom: Namespace.ID?
-    @ViewBuilder let content: () -> Content
+
+    func body(content: Content) -> some View {
+        if let zoom, let id = zooming.id {
+            content.navigationTransition(.zoom(sourceID: id, in: zoom))
+        } else {
+            content
+        }
+    }
+}
+
+/// Unseen in the middle of the screen: a stand-in for each card the page over the wall may close into, found where the
+/// card itself isn't. The system looks for the card whenever it sets the zoom up, and then too while iPhone Duo is being
+/// opened or closed, its cards off the wall for a moment as they go into other columns. Finding none, it closed the page
+/// into the middle of the screen from then on, whatever was there by then, and left the column's buttons lying along the
+/// foot, Add a Word gone (found 2026-12-25). Over the wall, so that a card there is found first.
+private struct ZoomStandIns: View {
+    let zooming: HomeView.Zooming
+    let zoom: Namespace.ID
 
     var body: some View {
-        if let zoom, let id = zooming.id {
-            content().navigationTransition(.zoom(sourceID: id, in: zoom))
-        } else {
-            content()
+        ZStack {
+            ForEach(zooming.near, id: \.self) { id in
+                // Clear, it would be left out of the window altogether.
+                Color.black.opacity(0.0001).matchedTransitionSource(id: id, in: zoom)
+            }
         }
+        .frame(width: CardMetrics.baseWidth, height: CardMetrics.baseWidth / CardMetrics.aspect)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -1546,6 +1839,26 @@ struct WordList<Item: Identifiable, Content: View>: View {
     }
 }
 
+/// A list's name as its first line, with the bars down the side of the screen: on iPhone Duo's cover, as large and in
+/// the place the system puts it there; beside a page, on the line of the page's headword. The system's own stayed over
+/// the words, large, when the phone was closed on a list scrolled down, until it was next scrolled by a finger: the bar
+/// keeps its height, the small one of the inner screen, which on the cover, with no bar but the name, is all of the
+/// large one (found 2026-12-25).
+struct ListName: View {
+    let title: String
+    let beside: Bool
+
+    var body: some View {
+        Text(title)
+            .font(beside ? .largeTitle.bold() : .title.bold())
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, WordList<Word, EmptyView>.inset(sidebar: beside))
+            .padding(.top, beside ? 45 : 22 / 3)
+            .padding(.bottom, beside ? 6 : 0)
+            .frame(minHeight: beside ? nil : 58, alignment: .top)
+    }
+}
+
 /// A word as the wall lists it: its English and, across from it, the Chinese on its card, as a glossary sets them (user,
 /// 2026-10-18, of three ways tried: "我觉得像词汇表挺好的"). A word still being written shows what was typed, in grey,
 /// until its headword comes.
@@ -1555,13 +1868,15 @@ struct WordRow: View {
     var body: some View {
         let generation = Lexicographer.shared.generation(for: word)
         let headword = generation.map { $0.headword } ?? word.text
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        // A new word that couldn't be written says why where its meaning would be, as its card does.
+        let failure = generation == nil ? Lexicographer.shared.failure(for: word)?.line : nil
+        GlossaryLine(reason: failure != nil) {
             Text(headword ?? generation?.placeholder ?? word.text)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(headword == nil ? .secondary : .primary)
                 .lineLimit(1)
-            Spacer(minLength: 12)
-            if let summary = generation?.summary ?? word.entry?.summary {
+                .minimumScaleFactor(GlossaryLine.scale)
+            if let summary = generation?.summary ?? word.entry?.summary ?? failure {
                 Text(summary)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -1569,6 +1884,47 @@ struct WordRow: View {
             }
         }
         .padding(.vertical, 11)
+    }
+}
+
+/// A word and, across from it, its meaning (`WordRow`): each whole if there is room for both, the word set a little
+/// smaller for it. If there isn't, the word is, and its meaning has what the word leaves, or isn't there where that would
+/// be too little to read. Shared between them, the room left both cut short, one line in fifteen beside a page
+/// (2026-12-25).
+private struct GlossaryLine: Layout {
+    /// How small a word is set to have its meaning whole beside it. Its text may go a little smaller: letters stand
+    /// further apart the smaller they are, so that a line set to 0.8 takes more than 0.8 of the room.
+    private static let smallest = 0.85
+    static let scale = 0.8
+    /// No more between the two than keeps them apart: with 36 pt, "miscellaneous" was cut with room to spare.
+    private static let gap: CGFloat = 10
+    /// The least of a meaning worth showing, as wide against its height: its part of speech and two characters.
+    private static let least: CGFloat = 4.1
+    /// Whether what stands across from the word is why it isn't written yet: that is whole, and the word cut for it down
+    /// to a third of the line.
+    var reason = false
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let whole = subviews.map { $0.sizeThatFits(.unspecified) }
+        // As high whatever size its word is set in, so that every line is as high as the next (`HomeView.place(of:)`).
+        return CGSize(width: proposal.width ?? whole.map(\.width).reduce(Self.gap, +), height: whole.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let word = subviews.first?.dimensions(in: .unspecified) else { return }
+        let meaning = subviews.count > 1 ? subviews[1].sizeThatFits(.unspecified) : .zero
+        let left = bounds.width - Self.gap - meaning.width
+        let shrinks = word.width > left && word.width * Self.smallest <= left
+        let room = shrinks ? left : min(word.width, reason ? max(left, bounds.width / 3) : bounds.width)
+        let rest = min(meaning.width, bounds.width - Self.gap - room)
+        let shown = rest < min(meaning.width, Self.least * meaning.height) ? 0 : rest
+        for (index, width) in [room, shown].prefix(subviews.count).enumerated() {
+            let across = ProposedViewSize(width: width, height: nil)
+            let text = subviews[index].dimensions(in: across)
+            let x = index == 0 ? bounds.minX : bounds.maxX - text.width
+            let y = bounds.minY + word[.firstTextBaseline] - text[.firstTextBaseline]
+            subviews[index].place(at: CGPoint(x: x, y: y), proposal: across)
+        }
     }
 }
 
@@ -1605,12 +1961,16 @@ struct RowLight: View {
 /// 2026-10-07: "用系统的，配卡片图标"). Tried first and turned down: a picture drawn for it, then type alone with its words
 /// coming in one after another.
 struct EmptyWall: View {
+    /// Whether the field stands below it: on iPhone Duo Add a Word calls it up, or listens while it is held.
+    var field: Bool
+
     var body: some View {
         ContentUnavailableView {
             Label("No Words Yet", systemImage: "rectangle.portrait.on.rectangle.portrait.angled")
         } description: {
             // Broken where it reads well: left to wrap, it left "say, below." alone on a second line.
-            Text("Type a word, or anything\nyou want to say, below.")
+            field ? Text("Type a word, or anything\nyou want to say, below.")
+                : Text("Tap \(Image(systemName: "plus")) to type a word,\nor hold it to say one.")
         }
         .allowsHitTesting(false)
     }
@@ -1649,17 +2009,19 @@ struct LeavingEffect: ViewModifier {
     }
 }
 
-/// Two columns of equal-size cards in level rows, filled left to right. The right column used to start lower, as in
-/// Siri, where that cleared the floating button in the top corner; with the button in the navigation bar the offset
-/// had nothing left to clear. The cards grow with the screen; the gaps do not.
+/// Two columns of equal-size cards, or more where they fit, filled left to right. The second of two starts lower on
+/// iPhone Duo, as in Siri there (`stagger`), its buttons down the side of the screen; on other iPhones, under a navigation
+/// bar, the rows are level. The cards grow with the screen; the gaps do not.
 struct CardGrid<Item: Identifiable, Content: View>: View {
     var items: [Item]
     var spacing: CGFloat
+    /// How much lower the second of two columns begins than the first, against a card's width.
+    var stagger: CGFloat = 0
     /// Cards on their way out, which fade where they stand before the wall closes the gap. Given as data, not read
     /// inside `content`: a change read only there never redrew the grid, and the card never faded.
     var leaving: Set<Item.ID> = []
     /// New cards that come in a while after the wall made room for them, by how long after: the rest of several things
-    /// typed at once, one after another (`HomeView.addRest`). Given as data for the same reason.
+    /// typed at once, one after another (`WallAdding.addRest`). Given as data for the same reason.
     var dealing: [Item.ID: Double] = [:]
     /// A card being shown for what was typed, pressed once lightly; given as data for the same reason.
     var nudged: Item.ID? = nil
@@ -1684,8 +2046,17 @@ struct CardGrid<Item: Identifiable, Content: View>: View {
         max((width - spacing * CGFloat(columns - 1)) / CGFloat(columns), 0)
     }
 
+    /// How much lower the second column begins, in points.
+    private var drop: CGFloat { columns == 2 ? cardWidth * stagger : 0 }
+
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: columns), spacing: spacing) {
+        // The second column is where the grid has it, and the first drawn as much higher: the grid keeps a card only while
+        // its place is on the wall's scroll view, which goes on under the foot of the screen for it (`staggerRoom`).
+        // With the second drawn lower instead, its cards were gone from the top of the screen with their last 60 pt still
+        // on it. The space between rows is the cards' own, for their shadows to leave with them.
+        let drop = drop
+        let raised = drop == 0 ? [] : Set(items.indices.lazy.filter { $0 % 2 == 0 }.map { items[$0].id })
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: columns), spacing: 0) {
             ForEach(items) { item in
                 let gone = leaving.contains(item.id)
                 content(item, cardWidth, selection.map { $0.contains(item.id) })
@@ -1699,19 +2070,26 @@ struct CardGrid<Item: Identifiable, Content: View>: View {
                         insertion: dealing[item.id].map { AnyTransition(.blurReplace).animation(.smooth(duration: 0.5).delay($0)) }
                             ?? AnyTransition(.blurReplace),
                         removal: .identity))
+                    .padding(.top, raised.contains(item.id) ? -drop : 0)
+                    .padding(.bottom, spacing + (raised.contains(item.id) ? drop : 0))
             }
         }
+        .padding(.top, drop)
+        // With one card over, in the first column, the wall ends with it, not where the second column's would have ended.
+        .padding(.bottom, -spacing - (items.count.isMultiple(of: 2) ? 0 : drop))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .gesture(SlideToSelect(isEnabled: selection != nil, index: index(at:), onSlide: onSlide))
         // A new card comes in the way the system brings things in, and the others slide to make room.
         .animation(.smooth(duration: 0.5), value: items.map(\.id))
     }
 
-    /// The card under a point of the grid, or the nearest one: columns of equal cards in rows `spacing` apart.
+    /// The card under a point of the grid, or the nearest one: columns of equal cards in rows `spacing` apart, the second
+    /// column `drop` lower.
     private func index(at point: CGPoint) -> Int? {
         guard cardWidth > 0, !items.isEmpty else { return nil }
-        let row = Int(((point.y + spacing / 2) / (cardWidth / CardMetrics.aspect + spacing)).rounded(.down))
         let column = min(max(Int(((point.x + spacing / 2) / (cardWidth + spacing)).rounded(.down)), 0), columns - 1)
+        let y = point.y - (column == 1 ? drop : 0)
+        let row = Int(((y + spacing / 2) / (cardWidth / CardMetrics.aspect + spacing)).rounded(.down))
         return min(max(row * columns + column, 0), items.count - 1)
     }
 }
@@ -1871,15 +2249,16 @@ struct InputBar: View {
     /// With the bars down the side of the screen: the field alone, Review and Ask AI being in the column, called up by
     /// Add a Word there and taking the keyboard as it comes.
     var alone = false
-    /// Whether its Close stands in the column down the side of the screen (iPhone Duo), in the column's middle, as
-    /// Settings' does beside its search field there; the bar then reaches into the column (`KeyboardRidingBar`).
-    var closeInColumn = false
-    /// Told as the field gives up the keyboard.
-    var onPutAway: () -> Void = {}
+    /// The side of the screen the column runs down (iPhone Duo), if the bar reaches into it (`KeyboardRidingBar`): its
+    /// end there keeps to the column's middle, Close on the trailing side, and the field on the leading one, in the left
+    /// half of Split View, Close staying at the bar's other end, as Settings' does beside its search field in both.
+    var column: HorizontalEdge?
+    /// How far in from the sides it stands with no keyboard under it.
+    var restingInset = WallMetrics.barInset
     /// Alone, how many times Add a Word has called the field up: it takes the keyboard as it comes and at each call
-    /// after. Taken as it appeared instead, the field was now and then told it had appeared again as it went (hosted in
-    /// UIKit, `KeyboardRidingBar`), and took the keyboard on its way out, and now and then not told, and stayed without
-    /// the keyboard, and so unseen (user, 2026-10-31, on the phone: "点击加号…没有输入框").
+    /// after. Taken as it appeared instead, it was now and then not told, and stayed without the keyboard, and so unseen
+    /// (user, 2026-10-31, on the phone: "点击加号…没有输入框"). Either way it is told again as it goes (hosted in UIKit,
+    /// `KeyboardRidingBar`), when it is to leave the keyboard alone (`KeyboardPresence.isFieldOut`).
     var summons = 0
     /// Whether the field has the keyboard.
     @State private var focused = false
@@ -1887,11 +2266,18 @@ struct InputBar: View {
     /// This bar, to `Dictation`.
     @State private var dictating = UUID().uuidString
     /// Alone, it shows with the keyboard, fading in as the keyboard sets off up and out as it sets off down, so it rides
-    /// up and down with it rather than standing at the foot of the screen before and after (`KeyboardPresence`).
-    private var withKeyboard: Bool { KeyboardPresence.shared.isUp }
+    /// up and down with it rather than standing at the foot of the screen before and after; and there while it is typed
+    /// into with no keyboard on the screen (`KeyboardPresence`).
+    private var withKeyboard: Bool {
+        let keyboard = KeyboardPresence.shared
+        return keyboard.isUp || keyboard.isElsewhere && !keyboard.isEnding
+    }
     /// Follows `focused` inside an animation of its own. Left to the keyboard's timing, Review vanished in a single
     /// frame on the way in, and on the way out it sometimes grew out of the field and slid across its placeholder.
     @State private var typing = false
+    /// Whether it is as it is while typing: alone, from first to last. Turned into it as it came and out of it as it went,
+    /// its Close was seen coming after it and going before it, and its microphone sliding out from under the Close.
+    private var asTyping: Bool { typing || alone }
     @Namespace private var glass
 
     var body: some View {
@@ -1903,9 +2289,10 @@ struct InputBar: View {
             // The whole bar takes taps, so none falls through to a card behind.
             .contentShape(.rect)
         }
-        .padding(.leading, typing ? WallMetrics.barInsetOverKeyboard : WallMetrics.barInset)
-        .padding(.trailing, closeInColumn ? WallMetrics.columnMiddle - WallMetrics.barHeight / 2
-                 : typing ? WallMetrics.barInsetOverKeyboard : WallMetrics.barInset)
+        .padding(.leading, side(.leading))
+        .padding(.trailing, side(.trailing))
+        // It fades in as it is to stand, rather than closing in on it as it does.
+        .animation(nil, value: KeyboardPresence.shared.isElsewhere)
         .opacity(alone && !withKeyboard ? 0 : 1)
         // Where the bar stands is `KeyboardRidingBar`'s doing: resting, it reaches into the home indicator's safe area
         // like the system's (34 pt there, 27.5 pt from the screen's edge); over the keyboard it sits 8 pt above the
@@ -1913,16 +2300,21 @@ struct InputBar: View {
         .onChange(of: focused) {
             WallLog.note("focused \(focused)")
             withAnimation(.smooth) { typing = focused }
-            if !focused { onPutAway() }
         }
-        .onChange(of: summons, initial: true) { if alone { focused = true } }
+        .onChange(of: summons, initial: true) { if alone, KeyboardPresence.shared.isFieldOut { focused = true } }
+    }
+
+    /// How far in from a side it stands.
+    private func side(_ edge: HorizontalEdge) -> CGFloat {
+        if column == edge { return WallMetrics.columnMiddle - WallMetrics.barHeight / 2 }
+        return asTyping && !KeyboardPresence.shared.isElsewhere ? WallMetrics.barInsetOverKeyboard : restingInset
     }
 
     /// Review, the field, and AI; while typing, the field and Close.
     @ViewBuilder
     private var entryBar: some View {
-        if !typing, !alone {
-            circle("rectangle.stack", label: "Review", id: "review") {
+        if !asTyping {
+            circle(Image(systemName: "rectangle.stack"), label: "Review", id: "review") {
                 stopListening()
                 onReview()
             }
@@ -1932,8 +2324,10 @@ struct InputBar: View {
             WordField(placeholder: placeholder, text: $text, focused: $focused, onSubmit: onSubmit,
                       onBeginEditing: onBeginEditing)
                 .frame(maxHeight: .infinity)
-            // What was said comes up in the field with the keyboard, to be looked over and added with Return.
-            DictationButton(owner: dictating, text: $text, asWords: true) { focused = true }
+            // What was said comes up in the field with the keyboard, to be looked over and added with Return. Alone, the
+            // field takes the keyboard back after a message, as it shows only with it.
+            DictationButton(owner: dictating, text: $text, asWords: true,
+                            onDictated: { focused = true }, onTold: { if alone { focused = true } })
         }
             .padding(.trailing, 5)
             .frame(height: WallMetrics.barHeight)
@@ -1942,14 +2336,14 @@ struct InputBar: View {
             .onTapGesture { focused = true }
             .glassEffect(.regular.interactive(), in: .capsule)
             .glassEffectID("field", in: glass)
-        if typing {
-            circle("xmark", label: "Close", id: "close") {
+        if asTyping {
+            circle(Image(systemName: "xmark"), label: "Close", id: "close") {
                 stopListening()
                 text = ""
                 focused = false
             }
-        } else if !alone {
-            circle("sparkle", label: "Ask AI", id: "ai") {
+        } else {
+            circle(Image(.ask), label: "Ask AI", id: "ai") {
                 stopListening()
                 onAI()
             }
@@ -1959,7 +2353,7 @@ struct InputBar: View {
     /// Listening stops, keeping nothing, as the bar is closed or left for Review or Ask AI: left, it went on unseen
     /// under them, to put what it heard in the field a minute later.
     private func stopListening() {
-        if dictation.owner == dictating { dictation.cancel() }
+        if dictation.owner == dictating || dictation.telling == dictating { dictation.cancel() }
     }
 
     private var placeholder: String {
@@ -1971,7 +2365,7 @@ struct InputBar: View {
     }
 
     /// A 48 pt glass circle, the height of the field, like the circle Messages shows beside its search field.
-    private func circle(_ symbol: String, label: LocalizedStringKey, id: String,
+    private func circle(_ symbol: Image, label: LocalizedStringKey, id: String,
                         style: AnyShapeStyle = AnyShapeStyle(.primary), action: @escaping () -> Void) -> some View {
         Button(action: action) {
             circleFace(symbol, id: id, style: style)
@@ -1980,8 +2374,8 @@ struct InputBar: View {
         .accessibilityLabel(label)
     }
 
-    private func circleFace(_ symbol: String, id: String, style: AnyShapeStyle = AnyShapeStyle(.primary)) -> some View {
-        Image(systemName: symbol)
+    private func circleFace(_ symbol: Image, id: String, style: AnyShapeStyle = AnyShapeStyle(.primary)) -> some View {
+        symbol
             .font(.system(size: 19, weight: .medium))
             .foregroundStyle(style)
             .frame(width: WallMetrics.barHeight, height: WallMetrics.barHeight)
@@ -1999,10 +2393,38 @@ private final class WallScroll {
     weak var view: UIScrollView?
     var carrier: GlideCarrier?
 
+    init(at word: UUID?) { kept = word.map(Place.card) }
+
     func found(_ scrollView: UIScrollView) {
         guard scrollView !== view else { return }
         view = scrollView
         carrier = GlideCarrier(scrollView)
+        scrollView.leaveKeyboardAside()
+    }
+
+    enum Place {
+        /// How far down its words: 0 its top, 1 its end.
+        case place(CGFloat)
+        /// At a word's card, wherever that is with as many to a row as there is room for.
+        case card(UUID)
+    }
+
+    /// Where the wall stood as the room for it began to change, iPhone Duo opened, closed or turned, or the card it is to
+    /// stand at (`HomeView.stand`). Kept for half a second past the last change, the wall standing there each time it is
+    /// laid out. The system takes it through three or four rooms on the way, one of them four cards wide, going down as
+    /// far in each as the last was wide of it, and left it at other words, or back at its top (found 2026-12-25).
+    var kept: Place?
+    private var forgetting: Task<Void, Never>?
+
+    /// Keeps the wall where it stands, or at another place, while the room for it changes.
+    func keepPlace(_ other: Place? = nil) {
+        if let other { kept = other } else if kept == nil { kept = (view?.place).map(Place.place) }
+        forgetting?.cancel()
+        forgetting = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(0.5))
+            guard !Task.isCancelled else { return }
+            self?.kept = nil
+        }
     }
 }
 
@@ -2014,13 +2436,28 @@ private final class WallScroll {
 /// keyboard went down, against a budget of 8).
 private struct BarRoom: View {
     var keyboard: KeyboardRoom
-    /// Whether a bar stands at the foot of the wall: not while its buttons are in the column down the side of the
-    /// screen (iPhone Duo) and its field is away, when the cards go on down to the home indicator.
-    var bar = true
+    /// How many bars stand at the foot of the wall, one over another (`HomeView.barsAtFoot`).
+    var bars = 1
+    /// Whether the field over the keyboard comes on top of them, the bar being elsewhere.
+    var field = false
+    /// How far the wall goes on under the foot of the screen (`WallMetrics.staggerRoom`).
+    var under: CGFloat = 0
 
     var body: some View {
-        Color.clear.frame(height: WallMetrics.homeIndicator + keyboard.room
-                          + (bar ? WallMetrics.barHeight + WallMetrics.barInsetOverKeyboard : 0))
+        Color.clear.frame(height: WallMetrics.homeIndicator + under + Self.room(bars: bars)
+                              + Self.room(keyboard: keyboard.room, field: field))
+    }
+
+    /// What the bars take of it, over the home indicator's.
+    static func room(bars: Int) -> CGFloat {
+        CGFloat(bars) * (WallMetrics.barHeight + WallMetrics.barInsetOverKeyboard)
+    }
+
+    /// What a keyboard reaching `keyboard` above the home indicator takes, with the field it brings. (The field's, on
+    /// iPhone Duo's cover, came in an animation of its own as the field did, laying the wall out on every frame of the
+    /// keyboard's way: 2026-12-25.)
+    static func room(keyboard: CGFloat, field: Bool) -> CGFloat {
+        keyboard > 0 ? keyboard + (field ? room(bars: 1) : 0) : 0
     }
 }
 
@@ -2041,6 +2478,10 @@ private final class KeyboardRoom {
 /// (`WordField`). Asked once only, it stayed without the keyboard when the ask came first (Add a Word on the phone).
 final class SummonedField: UITextField {
     var wantsKeyboard = false
+
+    private static weak var shown: SummonedField?
+    /// Whether what is typed goes to such a field.
+    static var isTypedInto: Bool { shown?.isFirstResponder == true }
 
     /// Where the text starts, as far in from the capsule's round end as the field's padding put it, and how far before
     /// the microphone text running on past the field's end fades out.
@@ -2096,13 +2537,23 @@ final class SummonedField: UITextField {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if wantsKeyboard, window != nil, !isFirstResponder { becomeFirstResponder() }
+        guard window != nil else { return }
+        Self.shown = self
+        if wantsKeyboard, !isFirstResponder { becomeFirstResponder() }
     }
 
     /// Given up, it isn't asked for again by the field's moving on its way out.
     override func resignFirstResponder() -> Bool {
         wantsKeyboard = false
-        return super.resignFirstResponder()
+        guard super.resignFirstResponder() else { return false }
+        KeyboardPresence.shared.isTypedInto(false)
+        return true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        KeyboardPresence.shared.isTypedInto(true)
+        return true
     }
 }
 
@@ -2186,7 +2637,11 @@ struct WordField: UIViewRepresentable {
         if field.markedTextRange == nil, field.text != text { field.text = text }
         field.wantsKeyboard = focused
         if focused, !field.isFirstResponder {
-            DispatchQueue.main.async { field.becomeFirstResponder() }
+            // Only if it is still to have it by then. As the field gives the keyboard up, the bar is drawn once more
+            // before that is known here, and what was asked for then took the keyboard back, over the sheet that a first
+            // word brings up, half of it hidden (found 2026-12-25).
+            let coordinator = context.coordinator
+            DispatchQueue.main.async { if coordinator.parent.focused { field.becomeFirstResponder() } }
         } else if !focused, field.isFirstResponder {
             DispatchQueue.main.async { field.resignFirstResponder() }
         }

@@ -15,7 +15,6 @@ struct LookupView: View {
     @State private var chosen = 0
     /// Puts what is typed up on the wall as the wall's own field does: the same checks, the same writing and drawing.
     @State private var adding = WallAdding()
-    private var lexicographer: Lexicographer { .shared }
 
     /// The wall's cards, made ready to search as the lookup opens: each one's English, what was typed for it, its
     /// meaning, and every form `Word.matches` compares. Read from the cards at each key, decoding every entry twice
@@ -168,7 +167,6 @@ struct LookupView: View {
             adding.shown = nil
             lookup.result = id
         }
-        .onChange(of: lexicographer.merge) { adding.takeMerge(words: words, in: context) }
     }
 
     @ViewBuilder
@@ -272,7 +270,7 @@ private struct LookupThumbnail: View {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
-            } else if word.imageData == nil {
+            } else if word.picture == nil {
                 Image(systemName: "rectangle.on.rectangle")
                     .foregroundStyle(.tertiary)
             } else {
@@ -280,7 +278,7 @@ private struct LookupThumbnail: View {
             }
         }
         .task(id: word.id) {
-            guard let data = word.imageData else { return image = nil }
+            guard let data = word.picture else { return image = nil }
             if let kept = Self.kept[word.id], kept.data == data { return image = kept.image }
             let small = await Task.detached(priority: .userInitiated) { Self.thumbnail(of: data) }.value
             guard let small, !Task.isCancelled else { return }

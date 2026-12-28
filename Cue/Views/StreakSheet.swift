@@ -1,40 +1,6 @@
 import SwiftData
 import SwiftUI
 
-/// Review's streak, a flame and the days in a row, at the top of review; tapped, it opens the calendar (`StreakSheet`;
-/// user, 2026-12-16: "是不是加一个 Streak 的这个图标，然后点到那个图标上之后的话，有一个日历的弹窗"). The flame takes colour
-/// only while a streak is running.
-struct StreakLabel: View {
-    var streak: Int
-    /// With its days beside it, where the bar along the top has room for a word: as a symbol alone the system showed only
-    /// the flame there. Down the side of the screen (iPhone Duo) the column takes symbols only, so there it is the flame.
-    var showsDays = true
-
-    var body: some View {
-        Group {
-            if showsDays, streak > 0 {
-                HStack(spacing: 4) {
-                    flame
-                    Text(streak, format: .number)
-                        .font(.body.weight(.semibold))
-                        .monospacedDigit()
-                        .contentTransition(.numericText(value: Double(streak)))
-                }
-                .padding(.horizontal, 4)
-            } else {
-                Label { Text("Streak") } icon: { flame }
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Streak, \(streak) days")
-    }
-
-    private var flame: some View {
-        Image(systemName: streak > 0 ? "flame.fill" : "flame")
-            .foregroundStyle(streak > 0 ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
-    }
-}
-
 /// The flame and the days in a row, over the month's calendar (`MonthCalendar`), and nothing else: no title, no words,
 /// no ✕ (it goes as sheets do, swiped down), the system's glass as the daily goal's sheet has, and only as tall as what
 /// it shows (user, 2026-12-16, of a first try with a title, lines of text, a note and a sheet the height of the screen:
@@ -62,7 +28,9 @@ struct StreakSheet: View {
         .frame(maxWidth: 440)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(idealWidth: ReviewPopover.width, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // In the middle of the sheet, which on iPhone Duo's cover lies over the column that the system still keeps clear.
+        .ignoresSafeArea(.container, edges: .horizontal)
         #if os(macOS)
         .frame(width: 420)
         .fixedSize(horizontal: false, vertical: true)

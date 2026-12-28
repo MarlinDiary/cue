@@ -74,6 +74,12 @@ enum EntryStyle {
         return text
     }
 
+    /// Whether a title is a single word, which shrinks to fit rather than break over two lines. Chinese, written without
+    /// spaces, may break anywhere.
+    static func isOneWord(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy { !$0.properties.isWhitespace && !$0.properties.isIdeographic }
+    }
+
     /// Whether a headword is a sentence, said as a whole ("Where's the toilet?", "I'm lost."), rather than a word or a
     /// phrase ("change seats", "New Zealand"): it ends as a sentence does, or it starts with a capital and runs to more
     /// than one word, unless its card line labels it a word ("n. 新西兰").

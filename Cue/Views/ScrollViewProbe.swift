@@ -5,20 +5,29 @@ import UIKit
 /// with it: stopping a glide at once, and moving the content in the keyboard's own animation. SwiftUI's scrolling runs
 /// on the main thread, which a keyboard coming holds for ~150 ms (on the phone): a scroll SwiftUI animated beside the
 /// keyboard stood still all that while and then jumped to its end.
-struct ScrollViewProbe: UIViewRepresentable {
+struct ScrollViewProbe: View {
     let found: (UIScrollView) -> Void
 
+    var body: some View {
+        WindowProbe { view in view.nearest(UIScrollView.self).map(found) }
+    }
+}
+
+/// Tells of itself, a view of UIKit's among SwiftUI's, each time it comes into the window.
+struct WindowProbe: UIViewRepresentable {
+    let entered: (UIView) -> Void
+
     func makeUIView(context: Context) -> Probe {
-        Probe(found: found)
+        Probe(entered: entered)
     }
 
     func updateUIView(_ probe: Probe, context: Context) {}
 
     final class Probe: UIView {
-        private let found: (UIScrollView) -> Void
+        private let entered: (UIView) -> Void
 
-        init(found: @escaping (UIScrollView) -> Void) {
-            self.found = found
+        init(entered: @escaping (UIView) -> Void) {
+            self.entered = entered
             super.init(frame: .zero)
             isUserInteractionEnabled = false
         }
@@ -27,10 +36,46 @@ struct ScrollViewProbe: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            var view = superview
-            while let candidate = view, !(candidate is UIScrollView) { view = candidate.superview }
-            if let scrollView = view as? UIScrollView { found(scrollView) }
+            // Told as it leaves the window too: the scroll view going, as the wall turned from cards to a list or back, was
+            // taken for the one in its place, and the keyboard's room, after a word was added, stayed under the last
+            // cards as an empty half of the screen (found 2026-12-25).
+            if window != nil { entered(self) }
         }
+    }
+}
+
+/// A page that comes onto the screen while that is turning stands there whole from the first: put on what is in its
+/// navigation stack. Made in the middle of the system's turn, its views were turned along with the rest, out of nothing:
+/// as iPhone Duo was turned on its side, the page beside the wall grew out of its corner, the screen bare until it had
+/// (found 2026-12-25).
+struct StandsAtOnce: ViewModifier {
+    func body(content: Content) -> some View {
+        content.background {
+            WindowProbe { page in
+                // Not when it comes in any other way: out of its card it has the same animations.
+                guard page.window?.layer.animation(forKey: "bounds.size") != nil else { return }
+                // All that came with it, not yet drawn; what was on the screen before turns as it should.
+                let new = sequence(first: page, next: \.superview).prefix { $0.layer.presentation() == nil }
+                // Once the turn has given its animations to all of it, and before any of it is drawn.
+                DispatchQueue.main.async { new.last?.layer.stand() }
+            }
+        }
+    }
+}
+
+private extension CALayer {
+    /// It and all in it stand where they are to be, at the size they are to have.
+    func stand() {
+        removeAnimation(forKey: "position")
+        removeAnimation(forKey: "bounds.size")
+        sublayers?.forEach { $0.stand() }
+    }
+}
+
+extension UIResponder {
+    /// The first of a kind up the chain from it.
+    func nearest<Kind>(_ kind: Kind.Type) -> Kind? {
+        sequence(first: self, next: \.next).lazy.compactMap { $0 as? Kind }.first
     }
 }
 
@@ -40,9 +85,45 @@ extension UIScrollView {
         setContentOffset(contentOffset, animated: false)
     }
 
+    /// The page this is in is laid out as if there were no keyboard: it makes its own room for one, and the bar over it
+    /// rides the keys by itself (`KeyboardRidingBar`). Told only to ignore the keyboard's safe area, SwiftUI went on
+    /// taking from the page's other insets for it, a little more or less at every step of a keyboard dragged by a finger.
+    /// The wall, 24 pt from the top at one step and 23.99999999999997 at the next, which UIKit took for a change, was
+    /// brought back up under the finger as it was pulled past its top, by 90 pt (on iPhone Duo's cover, found
+    /// 2026-12-25); a conversation laid out by such an inset answered it some sixty times in a frame, and stopped under
+    /// the finger, the keyboard with it, for up to 180 ms (on the phone, 2026-10-09). Nor was there room over the keyboard
+    /// on that cover for all the room they made, and they went up by half of what was missing as it came, and down as it
+    /// went (user, 2026-11-01: "add a word的时候…卡片 list 也会跟着抖一下、往上推一下").
+    func leaveKeyboardAside() {
+        var responder = next
+        while let candidate = responder, !(candidate is UIViewController) { responder = candidate.next }
+        (responder as? UIHostingController<AnyView>)?.safeAreaRegions = .container
+    }
+
+    /// To its very top, where the bar's title stands large: past it first, as a finger pulls it down, which the bar
+    /// takes for its word to set the title large, making the room it needs over the content; then to that room's end.
+    func toLargeTitle() {
+        setContentOffset(CGPoint(x: 0, y: -adjustedContentInset.top - 100), animated: false)
+        DispatchQueue.main.async { [self] in
+            setContentOffset(CGPoint(x: 0, y: -adjustedContentInset.top), animated: false)
+        }
+    }
+
     /// How far down the content can be scrolled.
     var end: CGFloat {
         contentSize.height + adjustedContentInset.bottom - bounds.height
+    }
+
+    /// How far down the content stands, of all the way there is: 0 at its top, 1 at its end.
+    var place: CGFloat {
+        get {
+            let way = end + adjustedContentInset.top
+            return way > 0 ? min(max((contentOffset.y + adjustedContentInset.top) / way, 0), 1) : 0
+        }
+        set {
+            let way = max(end + adjustedContentInset.top, 0)
+            setContentOffset(CGPoint(x: contentOffset.x, y: way * newValue - adjustedContentInset.top), animated: false)
+        }
     }
 
     /// Scrolls to `y` in the animation of the keyboard notification `note` (its duration and curve), drawn by the render

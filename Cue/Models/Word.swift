@@ -56,8 +56,41 @@ final class Word {
         set { notesData = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue) }
     }
 
+    /// Its picture, for whatever shows the word, which may outlive its card by a moment: nil once the card has been
+    /// deleted. Everything else of a deleted word can still be read, but asking for its picture ended the app (2026-12-22:
+    /// a card deleted on the wall, with review opened on that very card before it had gone).
+    var picture: Data? { isGone ? nil : imageData }
+
+    /// Whether its card has been deleted on this device. One deleted on another looks no different here: `isKept`.
+    var isGone: Bool { isDeleted || modelContext == nil && persistentModelID.storeIdentifier != nil }
+
+    /// Whether the store still has it, wherever it may have been deleted: asked before a word held for a while is shown
+    /// anew, as the picture of one deleted on another device can't be asked for either.
+    var isKept: Bool {
+        guard !isDeleted, let context = modelContext else { return false }
+        let id = persistentModelID
+        return (try? context.fetchCount(FetchDescriptor<Word>(predicate: #Predicate { $0.persistentModelID == id }))) != 0
+    }
+
     /// Still showing the user's own words until AI decides the English headword.
     var awaitsHeadword: Bool { request != nil && entryData == nil }
+
+    /// Becomes the word `other` is, with everything its card keeps (its entry and picture, how firmly it is remembered,
+    /// what was kept on its page…), in the place of the wall this one has: what was typed turned out to be a card the
+    /// wall has (`WallAdding`). Its conversation, kept apart, is moved by whoever asks for this.
+    func takeOver(_ other: Word) {
+        text = other.text
+        request = other.request
+        entryData = other.entryData
+        imageData = other.imageData
+        sentence = other.sentence
+        source = other.source
+        recallData = other.recallData
+        hiddenFromReview = other.hiddenFromReview
+        notesData = other.notesData
+        workingDevice = nil
+        workingSince = nil
+    }
 
     /// What review asks for, by why the word was saved (user, 2026-10-07: "有时候是不知道某个东西的英文表达方式，有时候是
     /// 这个英文单词我不认识…这是两种东西"). When the user asked something (in Chinese, or "how do I say…" in English),

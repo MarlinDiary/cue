@@ -1,67 +1,119 @@
 import Foundation
+import SwiftData
 
-/// Which word review shows next: a word not remembered, once a few other cards have passed; otherwise the word most
-/// likely forgotten now (`Recall`), never one of the last few dealt, so a card never comes twice running while there
-/// are others to show. There is always a next card. Review deals one card ahead, the card under the one in play.
+/// Which card review deals next: the day's words one after another (`ReviewPlan`), and a word not remembered again and
+/// again until it is, as from the foot of a pile (user, 2026-12-24: "把今天这三十个全背会了为止"). It comes back once 20
+/// other cards have passed, or sooner when no new ones are left, but never with fewer than 5 between: the further apart
+/// a word is called to mind, the longer it stays (Karpicke and Bauernschmidt, 2011: a week later 26% of words recalled
+/// once were still known, no more of those then recalled three times running, but 64% of those recalled three times with
+/// ten others between, and 75% with thirty; it used to come back after three). At the end, with only a word or two still
+/// not known, words already remembered today come between, those hardest to keep first: never a new one. There is always
+/// a next card. Review deals one card ahead, the card under the one in play.
 struct ReviewQueue {
     struct Card: Equatable, Identifiable {
         var word: UUID
-        /// Shown again because it wasn't remembered a few cards ago.
-        var comeback: Bool
         /// Tells one showing from the next, even of the same word.
         var serial: Int
+        /// When it was dealt.
+        var dealt: Date
         var id: Int { serial }
     }
 
-    private var shown: [UUID] = []
-    /// Words not remembered, and how many cards are still to be dealt before each comes back.
-    private var comebacks: [UUID: Int] = [:]
-    private var serial = 0
+    /// The words of review, oldest first: every one with an entry and not left out, and those left out today once they had
+    /// been remembered, which only count (`ReviewPlan.leftOut`); or of a deck Ask AI handed over, its cards still on the
+    /// wall, left out of review or not, in its own order.
+    static func pool(in context: ModelContext, deck: Chat.Deck? = nil) -> [Word] {
+        let all = (try? context.fetch(FetchDescriptor<Word>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        guard let deck else { return pool(of: all) }
+        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return deck.words.compactMap { byID[$0] }.filter { $0.entryData != nil }
+    }
 
-    /// How many other cards come between two showings of a word: three, or as many as there are.
-    private static func gap(_ count: Int) -> Int { min(3, max(count - 1, 0)) }
-
-    /// The word that comes next, and whether it is back because it wasn't remembered.
-    private func choose(among words: [Word], states: [UUID: Recall.State], at now: Date) -> (word: UUID, comeback: Bool)? {
-        guard !words.isEmpty else { return nil }
-        let ids = Set(words.map(\.id))
-        if let due = comebacks.first(where: { $0.value <= 0 && ids.contains($0.key) })?.key { return (due, true) }
-        let recent = Set(shown.suffix(Self.gap(words.count)))
-        // A word forgotten and not remembered since comes first, as the most likely forgotten: so too in a later review
-        // the same day, when its comeback, here, is gone.
-        let chances = Dictionary(words.map { word in
-            let state = states[word.id]
-            return (word.id, state?.forgotten == true ? 0 : Recall.chance(of: state, since: word.createdAt, at: now))
-        }, uniquingKeysWith: { a, _ in a })
-        let pick = words.filter { !recent.contains($0.id) }.min { a, b in
-            let ca = chances[a.id] ?? 1, cb = chances[b.id] ?? 1
-            return ca != cb ? ca < cb : a.createdAt < b.createdAt
+    static func pool(of words: [Word], at now: Date = .now) -> [Word] {
+        let start = Recall.dayStart(at: now)
+        return words.filter { word in
+            guard word.entryData != nil else { return false }
+            guard word.hiddenFromReview else { return true }
+            return word.recall.map { $0.reviewedAt >= start && $0.forgotten != true } ?? false
         }
-        return ((pick ?? words[0]).id, false)
     }
 
-    mutating func next(among words: [Word], states: [UUID: Recall.State], at now: Date) -> Card? {
-        guard let (word, comeback) = choose(among: words, states: states, at: now) else { return nil }
-        // Dealt, whether as a comeback or in its turn, it no longer has one owed.
-        comebacks[word] = nil
-        for key in comebacks.keys { comebacks[key, default: 0] -= 1 }
-        shown.append(word)
-        if shown.count > 8 { shown.removeFirst(shown.count - 8) }
+    private var plan = ReviewPlan()
+    /// When the day began whose words these are.
+    private var day = Date.distantPast
+    /// The cards dealt so far, and which of them was each word's last.
+    private var serial = 0
+    private var dealt: [UUID: Int] = [:]
+
+    /// The other cards that come at least between two showings of a word, as long as there are as many; and those after
+    /// which a word not remembered comes back though the day's words haven't all been seen.
+    private static let apart = 5
+    private static let away = 20
+
+    /// Takes up the day's words as they stand: as review opens, and as the wall has changed.
+    mutating func take(_ words: [Word], states: [UUID: Recall.State], handed: Bool, at now: Date) {
+        let leftOut = Set(plan.leftOut)
+        plan = ReviewPlan(of: words, states: states, handed: handed, at: now)
+        day = Recall.dayStart(at: now)
+        // A deck has its words left out of review as well, but not those left out as it was reviewed.
+        guard handed else { return }
+        for word in words where word.hiddenFromReview && leftOut.contains(word.id) { plan.leaveOut(word.id) }
+    }
+
+    mutating func leaveOut(_ word: UUID) { plan.leaveOut(word) }
+    mutating func remove(_ word: UUID) { plan.remove(word) }
+
+    /// Whether a card already out stays, the words taken up anew: if its word still comes up, and hasn't been reviewed
+    /// elsewhere meanwhile (`changed`), or its answer shows. As the day ends only one somebody is still at: dealt within
+    /// the last five minutes, or its answer shown (`shown`: since when). Review left open overnight had last night's card,
+    /// of a word known already, as the first of the new day's (2026-12-24); with its answer showing, having looked at it
+    /// the night before would have counted as remembering it.
+    func stands(_ card: Card, shown: Date?, changed: Bool, at now: Date) -> Bool {
+        guard plan.words.contains(card.word), shown != nil || !changed else { return false }
+        return card.dealt >= day || now.timeIntervalSince(shown ?? card.dealt) < 300
+    }
+
+    func today(states: [UUID: Recall.State], goal: Int, at now: Date) -> Recall.Today {
+        plan.today(states: states, goal: goal, at: now)
+    }
+
+    /// The next card, under or after the one of `top`: whichever way that one is answered, if it hasn't been.
+    mutating func next(after top: UUID?, states: [UUID: Recall.State], goal: Int, at now: Date) -> Card? {
+        guard let word = choose(after: top, states: states, goal: goal, at: now) else { return nil }
         serial += 1
-        return Card(word: word, comeback: comeback, serial: serial)
+        dealt[word] = serial
+        return Card(word: word, serial: serial, dealt: now)
     }
 
-    /// The word wasn't remembered: it comes back once a few other cards have been dealt.
-    mutating func forgot(_ word: UUID, among count: Int) {
-        comebacks[word] = Self.gap(count)
+    private func choose(after top: UUID?, states: [UUID: Recall.State], goal: Int, at now: Date) -> UUID? {
+        let start = Recall.dayStart(at: now)
+        func answered(_ word: UUID) -> Bool { states[word].map { $0.reviewedAt >= start } ?? false }
+        func owed(_ word: UUID) -> Bool { states[word]?.forgotten == true }
+        /// How many other cards have been dealt since it was; one not dealt since review opened, longer ago than any.
+        func since(_ word: UUID) -> Int { dealt[word].map { serial - $0 } ?? .max }
+        let seen = plan.words.filter { $0 != top && answered($0) }
+        if let word = seen.filter(owed).max(by: { since($0) < since($1) }), since(word) >= Self.away { return word }
+        // A word of the round not seen yet. One in play has its place in the round already.
+        let new = (plan.ready + plan.others).first { $0 != top && !answered($0) }
+        let inPlay = top.map { plan.words.contains($0) && !answered($0) } ?? false
+        if let new, today(states: states, goal: goal, at: now).fresh > (inPlay ? 1 : 0) { return new }
+        // One not known yet, or those between: the hardly held first, each kind from the longest ago.
+        func rank(_ word: UUID) -> Int {
+            since(word) < Self.apart ? 3 : owed(word) ? 0 : (states[word]?.stability ?? 0) < 1 ? 1 : 2
+        }
+        let again = seen.min { a, b in
+            let (ra, rb) = (rank(a), rank(b))
+            return ra != rb ? ra < rb : since(a) > since(b)
+        }
+        return again ?? new ?? top.flatMap { plan.words.contains($0) ? $0 : nil }
     }
 
     #if DEBUG
     /// Deals `word` first, whatever its turn.
     mutating func start(with word: UUID) -> Card {
-        shown.append(word)
         serial += 1
-        return Card(word: word, comeback: false, serial: serial)
+        dealt[word] = serial
+        return Card(word: word, serial: serial, dealt: .now)
     }
     #endif
 }

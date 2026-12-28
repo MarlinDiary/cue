@@ -64,6 +64,9 @@ struct ReviewCard: View {
         // The Chinese line in the wall card's grey; the meaning asked with is in the text's own colour until the
         // answer shows, turning grey as it settles into the line.
         let grey = Color(uiColor: .secondaryLabel)
+        // A second part of speech on a line of its own where the two don't fit on one (`Senses`).
+        let apart = !parts.rest.isEmpty && !Senses.fit(parts.label + parts.meaning + parts.rest, size: 16 * s,
+                                                       width: (CardMetrics.baseWidth - 40) * s)
         return VStack(alignment: .leading, spacing: 0) {
             piece(cue: !asksEnglish, delay: 0.12) { lean in
                 // A single word on one line, shrinking to fit, as on the wall's card: given four, a long one broke in
@@ -76,19 +79,23 @@ struct ReviewCard: View {
                     .textRenderer(LeaningLines(lean: lean))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                if !parts.label.isEmpty {
-                    Text(parts.label).modifier(ComesIn(revealed: revealed, delay: 0.3))
-                }
-                piece(cue: asksEnglish, scale: 1.5, delay: 0.2) { lean in
-                    Text(parts.meaning)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(3)
-                        .textRenderer(LeaningLines(lean: lean))
-                        .foregroundStyle(revealed || !asksEnglish ? grey : Color(uiColor: .label))
+            (apart ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 0))) {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    if !parts.label.isEmpty {
+                        Text(parts.label).modifier(ComesIn(revealed: revealed, delay: 0.3))
+                    }
+                    piece(cue: asksEnglish, scale: 1.5, delay: 0.2) { lean in
+                        Text(parts.meaning)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                            .textRenderer(LeaningLines(lean: lean))
+                            .foregroundStyle(revealed || !asksEnglish ? grey : Color(uiColor: .label))
+                    }
                 }
                 if !parts.rest.isEmpty {
-                    Text(parts.rest).modifier(ComesIn(revealed: revealed, delay: 0.3))
+                    Text(apart ? parts.rest.trimmingCharacters(in: .whitespaces) : parts.rest)
+                        .modifier(ComesIn(revealed: revealed, delay: 0.3))
                 }
             }
             .font(.system(size: 16 * s))
@@ -229,8 +236,8 @@ private struct PictureOrExample: View {
                 .hidden()
             }
         }
-        .task(id: word.imageData?.count) {
-            guard let data = word.imageData else { return }
+        .task(id: word.picture?.count) {
+            guard let data = word.picture else { return }
             trace = await Task.detached(priority: .utility) { Silhouette.trace(data) }.value
         }
         .task(id: swap.at) {
@@ -365,12 +372,16 @@ private struct OwnGlass: ViewModifier {
 }
 
 /// Today's review as a ring at the bottom left, in a glass circle like the bar's buttons (user, 2026-10-10: "要不要放到
-/// 类似按钮的那种圆形玻璃中"): green as it fills. Once nothing is left to review today, its line runs on into a check,
-/// the way the iPhone Duo's status icon moves (`DuoLine`), and back the same way when a word falls due again: chosen
-/// after five other ways ("大方向对了"), flung out twice as far as it first was ("更开那个我最喜欢").
+/// 类似按钮的那种圆形玻璃中"): green as it fills. Once every word of the day is remembered, its line runs on into a check,
+/// the way the iPhone Duo's status icon moves (`DuoLine`), and back the same way when one is forgotten: chosen after
+/// five other ways ("大方向对了"), flung out twice as far as it first was ("更开那个我最喜欢"). For whoever goes on, the
+/// ring goes round again (user, 2026-12-24: "圆环转第二圈…那转吧，转吧"), the check small in it from then on: today is
+/// done, however far this round has come.
 /// No number: review never counts.
 struct TodayRing: View {
     var progress: Double
+    /// How often it has closed today before (`Recall.Today.rounds`).
+    var rounds = 0
     /// Whether it stands in a glass circle of its own: not in the column down the side of the screen (iPhone Duo),
     /// whose own glass it stands in there.
     var ownGlass = true
@@ -435,8 +446,9 @@ struct TodayRing: View {
         }
     }
 
-    init(progress: Double, ownGlass: Bool = true, interactive: Bool = false) {
+    init(progress: Double, rounds: Int = 0, ownGlass: Bool = true, interactive: Bool = false) {
         self.progress = progress
+        self.rounds = rounds
         self.ownGlass = ownGlass
         self.interactive = interactive
         let time: Double = progress >= 1 ? 1 : 0
@@ -453,11 +465,18 @@ struct TodayRing: View {
             let date = moving ? context.date : .distantFuture
             let time = line.value(at: date)
             ZStack {
-                // The faint track only behind the ring: gone the moment the line sets off ("甩的时候背后的淡绿不该有啊"),
-                // and coming up under it over the last stretch as it lands back as the ring.
-                Circle()
-                    .stroke(.green.opacity(0.2), lineWidth: 3.5)
-                    .opacity(line.to == 0 ? min(max(1 - time / 0.15, 0), 1) : (time > 0.0005 ? 0 : 1))
+                // The faint track, and the small check, only with the ring: gone the moment the line sets off ("甩的时候背
+                // 后的淡绿不该有啊"), and coming up under it over the last stretch as it lands back as the ring.
+                ZStack {
+                    Circle()
+                        .stroke(.green.opacity(0.2), lineWidth: 3.5)
+                    if rounds > 0 {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.green)
+                    }
+                }
+                .opacity(line.to == 0 ? min(max(1 - time / 0.15, 0), 1) : (time > 0.0005 ? 0 : 1))
                 DuoLine(fill: fill.value(at: date), time: time, duration: Self.duration, extraTurns: 0, flingScale: 2)
                     .stroke(.green, style: StrokeStyle(lineWidth: 3.5 - 0.5 * min(time * 2, 1), lineCap: .round,
                                                        lineJoin: .round))
@@ -476,7 +495,12 @@ struct TodayRing: View {
         }
         .accessibilityElement()
         .accessibilityLabel("Today’s Review")
-        .accessibilityValue(progress >= 1 ? "Done" : "\(Int((progress * 100).rounded())) percent")
+        .accessibilityValue(Self.spoken(progress: progress, rounds: rounds))
+    }
+
+    static func spoken(progress: Double, rounds: Int) -> String {
+        let percent = "\(Int((progress * 100).rounded())) percent"
+        return progress >= 1 ? "Done" : rounds > 0 ? "Done, and \(percent) again" : percent
     }
 
     /// Takes the ring towards `progress` from wherever it is. Done, the ring closes and its line runs on into the check,
@@ -506,6 +530,21 @@ struct TodayRing: View {
     }
 }
 
+/// Where the screen has room for it (iPhone Duo's inner screen), the streak and the daily goal come out of their own
+/// buttons in the bar, no wider than what is left beside the card: as sheets they lay over the card in play, whose
+/// picture came through behind the figures as smears of its colours (2026-12-25). Elsewhere they are sheets as before.
+enum ReviewPopover {
+    static let width: CGFloat = 290
+}
+
+extension View {
+    /// Out of a button in a bar, with nothing of the button's own handed down: its colour, and the bar's larger symbols,
+    /// which had the streak's flame half as tall again as its number.
+    func inPopover() -> some View {
+        tint(nil).imageScale(.medium)
+    }
+}
+
 /// The words to remember each day, set from today's ring (user, 2026-11-01: "还是要设置一个每日目标，这个大家才有动力
 /// 学习"): a large number with − and + either side, as Fitness changes its Move goal, in steps of five, kept as it is
 /// changed, the ring following.
@@ -522,26 +561,31 @@ struct DailyGoalSheet: View {
                 Text("Words to remember each day")
                     .font(.headline)
                     .foregroundStyle(.secondary)
-                HStack(spacing: 28) {
+                HStack(spacing: 0) {
                     Button("Fewer", systemImage: "minus") { change(by: -Self.step) }
                         .disabled(goal <= Self.range.lowerBound)
                     Text(goal, format: .number)
                         .font(.system(size: 64, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .contentTransition(.numericText(value: Double(goal)))
-                        .frame(minWidth: 120)
+                        .fixedSize()
+                        .frame(maxWidth: .infinity)
                     Button("More", systemImage: "plus") { change(by: Self.step) }
                         .disabled(goal >= Self.range.upperBound)
                 }
+                .frame(maxWidth: 274)
+                .padding(.horizontal, 20)
                 .labelStyle(BarCircle())
                 .buttonStyle(.plain)
-                Text("Review shows the words you’re most likely to forget first. The ring closes once you’ve remembered this many today, and you can keep going.")
+                Text("Any you miss come back until you’ve remembered them all.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 32)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // In the middle of the sheet, as the streak's calendar is in its own, whichever side the column runs down.
+            .ignoresSafeArea(.container, edges: .horizontal)
             .navigationTitle("Daily Goal")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -554,6 +598,8 @@ struct DailyGoalSheet: View {
         }
         #if os(macOS)
         .frame(width: 420, height: 340)
+        #else
+        .frame(idealWidth: ReviewPopover.width, idealHeight: 284)
         #endif
         .presentationDetents([.medium])
         .sensoryFeedback(.selection, trigger: goal)

@@ -10,14 +10,15 @@ struct DictationButton: View {
     var owner: String
     @Binding var text: String
     var style: Style = .inGlass
-    /// For the wall's field, which takes words rather than sentences: OpenAI writes even a single word out as a
-    /// sentence, "Serendipity.", and the full stop would be taken for part of the word.
+    /// For the wall's field, which takes words rather than sentences (`Dictation.words`).
     var asWords = false
     /// Told once what was said is in the field.
     var onDictated: () -> Void = {}
+    /// Told once a message or a sheet about it has gone.
+    var onTold: () -> Void = {}
     @State private var dictation = Dictation.shared
     @State private var gate: AIGate?
-    @State private var failure: Failure?
+    @State private var failure: DictationFailure?
 
     enum Style {
         /// In the field's glass, as its text is: the glass draws it in its own vibrant colour.
@@ -26,20 +27,13 @@ struct DictationButton: View {
         case pill
     }
 
-    private struct Failure: Identifiable {
-        let id = UUID()
-        let message: String
-        let microphone: Bool
-    }
-
     /// How far beyond its 38 × 28 face a touch still presses it, as for the send button.
     private static let reach: CGFloat = 8
 
     var body: some View {
         let phase = dictation.owner == owner ? dictation.phase : .idle
         Button(action: tap) {
-            DictationFace(phase: phase, style: style, level: { dictation.level() }, since: dictation.since,
-                          lastLevel: dictation.lastLevel)
+            DictationFace(phase: phase, style: style)
                 .frame(width: 38, height: 28)
                 .padding(Self.reach)
                 .contentShape(.rect)
@@ -48,27 +42,20 @@ struct DictationButton: View {
         .animation(.smooth(duration: 0.2), value: phase)
         .accessibilityLabel(phase == .recording ? "Stop Listening" : phase == .transcribing ? "Writing It Down" : "Dictate")
         .sensoryFeedback(.impact(weight: .light), trigger: phase) { _, now in now != .transcribing }
-        .sheet(item: $gate) { gate in
-            AIGateSheet(gate: gate) { Task { await Points.shared.refresh() } }
+        .sheet(item: $gate, onDismiss: told) { gate in
+            AIGateSheet(gate: gate)
         }
-        .alert(failure?.microphone == true ? "Microphone Off" : "Couldn’t Write That Down",
-               isPresented: Binding { failure != nil } set: { if !$0 { failure = nil } }, presenting: failure) { failure in
-            if failure.microphone {
-                Button("Open Settings") {
-                    #if os(iOS)
-                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                    #else
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
-                        NSWorkspace.shared.open(url)
-                    }
-                    #endif
-                }
-                Button("Cancel", role: .cancel) {}
-            }
-        } message: { failure in
-            Text(failure.message)
+        .modifier(TellsFailure(failure: $failure, tryAgain: tryAgain, giveUp: {}))
+        // Typing instead, before a word was said, is an end to listening.
+        .onChange(of: text) {
+            if !text.isEmpty, dictation.isListening(for: owner), !dictation.heard { dictation.cancel() }
         }
-        .onDisappear { if dictation.owner == owner { dictation.cancel() } }
+        .onChange(of: failure != nil || gate != nil) { _, telling in if telling { dictation.telling = owner } }
+        .onChange(of: failure == nil) { _, gone in if gone { told() } }
+        .onDisappear {
+            if dictation.owner == owner { dictation.cancel() }
+            if dictation.telling == owner { dictation.telling = nil }
+        }
     }
 
     private func tap() {
@@ -86,8 +73,7 @@ struct DictationButton: View {
                 do {
                     _ = try await dictation.start(for: owner) { put($0) }
                 } catch {
-                    failure = Failure(message: error.localizedDescription,
-                                      microphone: (error as? DictationError) == .microphoneOff)
+                    failure = DictationFailure(error)
                 }
             }
         case .recording where dictation.owner == owner:
@@ -101,35 +87,93 @@ struct DictationButton: View {
         }
     }
 
+    /// The message or the sheet has gone: a sheet once it is off the screen, for the keyboard not to come up over it.
+    private func told() {
+        dictation.telling = nil
+        onTold()
+    }
+
+    /// What was said last, tried again. Told no sooner than the message has gone: with no connection it can't be written
+    /// out at once, and another message, told while the first was still going, never came.
+    private func tryAgain() {
+        let gone = ContinuousClock.now + .milliseconds(700)
+        Task {
+            let said = await dictation.retry(for: owner)
+            try? await Task.sleep(until: gone)
+            put(said)
+        }
+    }
+
     /// What was said, after what is already in the field.
     private func put(_ result: Result<String, Error>) {
         switch result {
-        case .success(var said):
-            if asWords, let last = said.last, ".。".contains(last) { said.removeLast() }
+        case .success(let written):
+            let said = asWords ? Dictation.words(in: written) : written
             guard !said.isEmpty else { return }
             text += (text.isEmpty || text.last?.isWhitespace == true ? "" : " ") + said
             onDictated()
         case .failure(let error):
             guard !(error is CancellationError) else { return }
-            failure = Failure(message: error.localizedDescription, microphone: false)
+            failure = DictationFailure(error, kept: dictation.canRetry)
         }
     }
 }
 
-/// The microphone, and the four bars it turns into: listening, they rise with the voice, and aren't the square that
-/// stops an answer, which they looked like when they were one (user, 2026-11-01: "点击发送的时候，它又会变成转录的状态…
-/// 这太奇怪了"); as what was said is written out, the same bars draw in to dots lit one after another, where a spinner
-/// stood ("那个菊花圈做得不太优雅"), picked by the user from four that day, against a ripple, a swell, and stillness
-/// with the placeholder lit.
+/// Why something couldn't be listened to, or written out.
+struct DictationFailure: Identifiable {
+    let id = UUID()
+    let message: String
+    let microphone: Bool
+    /// Whether what was said is still there, to be written out again rather than said again.
+    let kept: Bool
+
+    init(_ error: Error, kept: Bool = false) {
+        message = error.localizedDescription
+        microphone = (error as? DictationError) == .microphoneOff
+        self.kept = kept
+    }
+}
+
+/// Says so, with the way to the microphone's setting, or to trying what was said once more.
+struct TellsFailure: ViewModifier {
+    @Binding var failure: DictationFailure?
+    var tryAgain: () -> Void
+    /// Told when what was kept isn't to be tried again.
+    var giveUp: () -> Void = {}
+
+    func body(content: Content) -> some View {
+        content.alert(failure?.microphone == true ? "Microphone Off" : "Couldn’t Write That Down",
+                      isPresented: Binding { failure != nil } set: { if !$0 { failure = nil } },
+                      presenting: failure) { failure in
+            if failure.microphone {
+                Button("Open Settings") {
+                    #if os(iOS)
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    #else
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                        NSWorkspace.shared.open(url)
+                    }
+                    #endif
+                }
+                Button("Cancel", role: .cancel) {}
+            } else if failure.kept {
+                Button("Try Again", action: tryAgain)
+                Button("Cancel", role: .cancel, action: giveUp)
+            }
+        } message: { failure in
+            Text(failure.message)
+        }
+    }
+}
+
+/// The microphone, and the three bars it turns into (`VoiceBars`): listening, they rise with the voice, and aren't the
+/// square that stops an answer, which they looked like when they were one (user, 2026-11-01: "点击发送的时候，它又会变成转录
+/// 的状态…这太奇怪了"); as what was said is written out, the same bars draw in to dots lit one after another, where a
+/// spinner stood ("那个菊花圈做得不太优雅"), picked by the user from four that day, against a ripple, a swell, and
+/// stillness with the placeholder lit.
 struct DictationFace: View {
     var phase: Dictation.Phase
     var style: DictationButton.Style
-    /// How loud the voice is now, 0–1, asked at each frame while listening.
-    var level: () -> Double
-    /// When listening, or writing out, began.
-    var since: Date
-    /// How loud the voice was as listening ended: the dots are drawn in from there.
-    var lastLevel: Double
 
     var body: some View {
         switch phase {
@@ -138,61 +182,17 @@ struct DictationFace: View {
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(.secondary)
         case .recording, .transcribing:
-            // One view from listening into writing out, so the bars carry on from where the voice left them.
-            let moving = TimelineView(.animation) { context in
-                LevelBars(bars: bars(at: context.date))
-            }
+            let bars = VoiceBars(writing: phase == .transcribing)
             switch style {
             case .inGlass:
-                moving.foregroundStyle(.primary)
+                // Not `.primary`: in glass only text and pictures are as dark as that, and shapes as pale as a fill.
+                bars.foregroundStyle(Color(.label))
             case .pill:
-                moving
+                bars
                     .foregroundStyle(Color(.systemBackground))
                     .frame(width: 38, height: 28)
                     .background(Color.primary, in: .capsule)
             }
         }
-    }
-
-    private func bars(at now: Date) -> [LevelBars.Bar] {
-        let heard = LevelBars.heard(phase == .recording ? level() : lastLevel)
-        guard phase == .transcribing else { return heard }
-        let time = now.timeIntervalSince(since)
-        // Drawn in from the bars as the voice left them over a third of a second; lit in turn, left to right, once
-        // every 1.2 s.
-        let x = min(time / 0.35, 1)
-        let blend = x * x * (3 - 2 * x)
-        return heard.indices.map { index in
-            let light = 0.5 - 0.5 * cos(2 * .pi * (time / 1.2 - Double(index) * 0.2))
-            return LevelBars.Bar(height: heard[index].height + (3 - heard[index].height) * blend,
-                                 opacity: 1 - 0.75 * (1 - light) * blend)
-        }
-    }
-}
-
-/// Four bars, quiet at rest and rising with the voice, each by its own share so they don't move as one.
-private struct LevelBars: View {
-    struct Bar {
-        var height: CGFloat
-        var opacity: Double
-    }
-
-    var bars: [Bar]
-    static let shares = [0.55, 1, 0.75, 0.4]
-
-    /// As high as the voice, `level` 0–1, puts them.
-    static func heard(_ level: Double) -> [Bar] {
-        shares.map { Bar(height: 4 + 12 * level * $0, opacity: 1) }
-    }
-
-    var body: some View {
-        HStack(spacing: 2.5) {
-            ForEach(bars.indices, id: \.self) { index in
-                Capsule()
-                    .frame(width: 3, height: bars[index].height)
-                    .opacity(bars[index].opacity)
-            }
-        }
-        .frame(height: 16)
     }
 }

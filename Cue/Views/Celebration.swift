@@ -3,7 +3,7 @@ import QuartzCore
 import SwiftUI
 import simd
 
-/// The day's review done: confetti as Messages throws it (user, 2026-11-01: "如果这个就是一天的这个任务完成了…能不能有
+/// The day's goal reached: confetti as Messages throws it (user, 2026-11-01: "如果这个就是一天的这个任务完成了…能不能有
 /// 彩带的效果呀？…这个效果得是非常高级的哦，就是不要显得廉价哦"; four first tries were "都不足够的好"; then
 /// "完全复刻 iMessage 的这个效果", and after a version fitted to their screen recordings, "我希望能完全一样，100%的一样";
 /// asked to keep to public API, so Core Animation's emitter isn't used: user, 11-02, "自己写的引擎"). Messages' own
@@ -20,6 +20,8 @@ import simd
 struct Celebration: View {
     /// When it should begin: later if working out the flights takes longer.
     var start: Date
+    /// Told once its last piece has gone.
+    var onEnd: () -> Void
 
     /// Long enough for the last piece to have left any screen (Messages gives its effect six seconds).
     static let length: TimeInterval = 6
@@ -44,8 +46,11 @@ struct Celebration: View {
                     if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
                     flight = worked
                     began = .now
+                    try? await Task.sleep(for: .seconds(Self.length))
+                    if !Task.isCancelled { onEnd() }
                 }
         }
+        .ignoresSafeArea()
         .sensoryFeedback(.success, trigger: began) { _, new in new != nil }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

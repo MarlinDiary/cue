@@ -3,8 +3,8 @@ import UIKit
 import WidgetKit
 
 /// Writes out what the widgets show (`WidgetSnapshot`) as the app leaves the screen, which is when the widgets are seen:
-/// the day's words in turn, the one most likely forgotten first, as review deals them; today's review, as review's ring
-/// has it, and from each of the next days' starts; and the words' pictures, made small.
+/// the words of the day's review in turn, those not remembered today first, then as they come up; today's review, as
+/// review's ring has it, and from each of the next days' starts; and the words' pictures, made small.
 enum WidgetFeed {
     /// How many words the widgets show in turn, an hour each: a day's.
     private static let count = 24
@@ -15,20 +15,27 @@ enum WidgetFeed {
         let all = (try? context.fetch(FetchDescriptor<Word>())) ?? []
         let pool = all.filter { $0.entry != nil && !$0.hiddenFromReview && !$0.awaitsHeadword }
         let now = Date.now
-        let chances = Dictionary(pool.map { ($0.id, Recall.chance(of: $0, at: now)) }, uniquingKeysWith: { a, _ in a })
-        let shown = pool.sorted { chances[$0.id] ?? 1 < chances[$1.id] ?? 1 }.prefix(count)
+        let states = ReviewPlan.states(of: pool)
+        let plan = ReviewPlan(of: pool, states: states, at: now)
+        let byID = Dictionary(pool.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let owed = plan.words.filter { states[$0]?.forgotten == true }
+        var taken = Set<UUID>()
+        let shown = (owed + plan.ready + plan.others + plan.words).filter { taken.insert($0).inserted }
+            .prefix(count).compactMap { byID[$0] }
         // A picture's file is named by its word and its size, so a word drawn again gets a new one.
         let named = shown.map { word in (word, word.imageData.map { "\(word.id.uuidString)-\($0.count).png" }) }
         let words = named.map { word, picture in
             WidgetWord(id: word.id, word: word.text, summary: word.entry?.summary ?? "", picture: picture,
                        example: word.entry?.parts.first?.senses.first?.example)
         }
-        let states = pool.map(\.recall)
-        var review = [WidgetSnapshot.Stage(from: now, progress: Recall.todayProgress(states, at: now))]
-        var day = Recall.dayStart(at: now)
+        let today = ReviewPlan.today(of: ReviewQueue.pool(of: all, at: now), at: now)
+        var review = [WidgetSnapshot.Stage(from: now, progress: today.progress, rounds: today.rounds)]
+        var day = now
         for _ in 0..<7 {
-            day = Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day
-            review.append(.init(from: day, progress: Recall.todayProgress(states, at: day)))
+            day = Recall.dayEnd(at: day)
+            // Nothing reviewed on it yet: its ring empty, or closed from the start with nothing to review.
+            let asks = pool.contains { Recall.isDue(states[$0.id], since: $0.createdAt, at: day) }
+            review.append(.init(from: day, progress: asks ? 0 : 1, rounds: 0))
         }
         let snapshot = WidgetSnapshot(words: words, review: review)
         let kept = WidgetSnapshot.keptPictures()

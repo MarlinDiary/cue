@@ -15,6 +15,8 @@ struct MainView: View {
     @Query(sort: \Word.createdAt, order: .reverse) private var words: [Word]
     @AppStorage(WallOrder.storageKey) private var order: WallOrder = .newest
     @State private var adding = WallAdding()
+    /// The conversation asked about before it is deleted: Ask AI's, or the picked word's.
+    @State private var deleting: String?
 
     /// The wall's cards in the order chosen in Settings.
     private var wallWords: [Word] {
@@ -50,7 +52,7 @@ struct MainView: View {
                         .hidden(window.mode != .words || pickedWord == nil)
                     ToolbarItem(placement: .primaryAction) { moreMenu }
                         .hidden(window.mode != .words || pickedWord == nil)
-                    ToolbarItem(placement: .primaryAction) { newConversationButton }
+                    ToolbarItem(placement: .primaryAction) { deleteConversationButton }
                         .hidden(window.mode != .ai)
                 }
         }
@@ -58,19 +60,20 @@ struct MainView: View {
         .frame(minWidth: 900, minHeight: 600)
         // Confetti over everything, as on the phone over its bars.
         .overlay {
-            if let celebrating = window.celebrating {
-                Celebration(start: celebrating)
-                    .ignoresSafeArea()
-                    .task(id: celebrating) {
-                        try? await Task.sleep(for: .seconds(celebrating.timeIntervalSinceNow + Celebration.length + 1))
-                        if !Task.isCancelled { window.celebrating = nil }
-                    }
+            ForEach(window.celebrations, id: \.self) { start in
+                Celebration(start: start) { window.celebrations.removeAll { $0 == start } }
             }
         }
-        .sheet(item: $adding.gate) { gate in
-            AIGateSheet(gate: gate) {
-                Task { await Points.shared.refresh() }
-            }
+        .sheet(item: $adding.gate, onDismiss: WallAdding.takeUpAll) { gate in
+            AIGateSheet(gate: gate)
+        }
+        // Asked first, as on the phone: it goes from every one of the user's devices, and "New Conversation", as the
+        // button was called, didn't say so (found 2026-12-22).
+        .confirmationDialog("Delete Conversation?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
+                            presenting: deleting) { key in
+            Button("Delete Conversation", role: .destructive) { Chats.shared.clear(key) }
+        } message: { _ in
+            Text("It will be deleted from all your devices.")
         }
         // A word typed shows its card's page: the new one being written, or the one the wall already had.
         .onChange(of: adding.shown) {
@@ -85,7 +88,6 @@ struct MainView: View {
             if gone { window.picked = wallWords.first?.id }
         }
         .onChange(of: window.picked) { window.wordChat = false }
-        .onChange(of: Lexicographer.shared.merge, initial: true) { adding.takeMerge(words: words, in: context) }
         .onAppear {
             if window.picked == nil { window.picked = wallWords.first?.id }
             // Looking a word up from anywhere brings this window back, if it was closed.
@@ -183,13 +185,14 @@ struct MainView: View {
         if let word = pickedWord {
             Menu("More", systemImage: "ellipsis") {
                 Button("Read Aloud", systemImage: "speaker.wave.2") { Speech.shared.speak(word.text, from: UUID()) }
-                Button(word.hiddenFromReview ? "Show in Review" : "Don’t Show in Review",
+                Button(word.hiddenFromReview ? "Show in Review" : "Hide from Review",
                        systemImage: word.hiddenFromReview ? "eye" : "eye.slash") {
                     word.hiddenFromReview.toggle()
                     try? context.save()
                 }
                 if window.wordChat {
-                    Button("Clear Conversation", systemImage: "trash") { Chats.shared.clear(word.id.uuidString) }
+                    Button("Delete Conversation…", systemImage: "trash") { deleting = word.id.uuidString }
+                        .disabled(Chats.shared.messages(in: word.id.uuidString).isEmpty)
                 }
                 Divider()
                 Button("Delete Word", systemImage: "trash", role: .destructive) {
@@ -202,10 +205,10 @@ struct MainView: View {
         }
     }
 
-    /// Ask AI's conversation started over.
-    private var newConversationButton: some View {
-        Button("New Conversation", systemImage: "square.and.pencil") { Chats.shared.clear(Chats.wall) }
-            .help("Start the conversation over")
+    /// Ask AI's conversation deleted, for the next question to start another.
+    private var deleteConversationButton: some View {
+        Button("Delete Conversation", systemImage: "trash") { deleting = Chats.wall }
+            .help("Delete this conversation")
             .disabled(Chats.shared.messages(in: Chats.wall).isEmpty)
     }
 

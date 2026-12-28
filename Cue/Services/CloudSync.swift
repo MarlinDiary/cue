@@ -16,6 +16,9 @@ final class CloudSync {
 
     /// Whether this launch has seen what iCloud holds, or there is no iCloud account to look in.
     private(set) var looked = false
+    /// Counted up each time something may have come from the user's other devices, for what was read from the store
+    /// before to be read again (`ReviewView`, `ReviewHistory`).
+    private(set) var imports = 0
 
     @ObservationIgnored private let log = Logger(subsystem: "com.chenye.cue", category: "sync")
     @ObservationIgnored private var observer: NSObjectProtocol?
@@ -51,7 +54,9 @@ final class CloudSync {
         guard let end = event.endDate else { return note("\(kind) started") }
         let took = String(format: "%.1f", end.timeIntervalSince(event.startDate))
         note("\(kind) \(event.succeeded ? "done" : "failed") in \(took) s\(event.error.map { ": \($0)" } ?? "")")
-        if event.type == .import, event.succeeded { looked = true }
+        guard event.type == .import, event.succeeded else { return }
+        looked = true
+        imports += 1
     }
 
     /// In the log (`log show --predicate 'subsystem == "com.chenye.cue"'`), and while developing also in Documents/sync.txt,

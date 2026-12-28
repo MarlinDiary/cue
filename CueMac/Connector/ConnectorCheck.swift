@@ -33,7 +33,7 @@ enum ConnectorCheck {
 
     private static func run() async -> Int {
         // A wall of three cards, one left out of review, and the wall's conversation.
-        let schema = Schema([Word.self, Conversation.self, Voice.self])
+        let schema = Schema([Word.self, Conversation.self, Voice.self, ReviewDay.self])
         guard let container = try? ModelContainer(for: schema, configurations: ModelConfiguration(
             schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)) else {
             check("an in-memory store", false, "no store")
@@ -60,6 +60,9 @@ enum ConnectorCheck {
                          .init(role: .assistant, text: "serendipity, ephemeral and commute.")]
         conversation.data = try? JSONEncoder().encode(chat)
         context.insert(conversation)
+        // Yesterday's goal was met, though only one of its words was last seen then.
+        context.insert(ReviewDay(day: ReviewHistory.key(for: .now.addingTimeInterval(-86_400)), remembered: 30, goal: 30,
+                                 at: .now))
         try? context.save()
 
         // The team's signing key, as a JWK would give it: its modulus and exponent, rebuilt by the verifier.
@@ -139,6 +142,9 @@ enum ConnectorCheck {
         response = await exchange(port, request("POST", body: #"{"jsonrpc":"2.0","id":7,"method":"ping"}"#, token: good,
                                                 chunked: true))
         check("a chunked body is read", response.status == 200 && response.text.contains("\"id\":7"), response.text)
+        response = await exchange(port, Data(("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+            + "7fffffffffffffff\r\n{}\r\n0\r\n\r\n").utf8))
+        check("a chunk too large to count: 400", response.status == 400, "\(response.status)")
 
         var text = await call(port, good, "cue_overview")
         check("cue_overview counts the cards", text.contains("\"cards\" : 3"), text)
@@ -182,6 +188,12 @@ enum ConnectorCheck {
         text = await call(port, good, "cue_review_stats")
         check("cue_review_stats: one card forgotten", text.contains("\"word\" : \"commute\"")
               && text.contains("\"in_review\" : 2"), text)
+        check("cue_review_stats: yesterday as it was noted, and the streak it makes", text.contains("\"remembered\" : 30")
+              && text.contains("\"goal_met\" : true") && text.contains("\"streak_days\" : 1"), text)
+        // The day's is the one not remembered; the other holds until tomorrow at least.
+        check("cue_review_stats: today's words", text.contains("\"words_today\" : 1")
+              && text.contains("\"remembered_today\" : 0") && text.contains("\"progress\" : 0,")
+              && !text.contains("later_today"), text)
         text = await call(port, good, "cue_list_chats")
         check("cue_list_chats lists the wall's conversation", text.contains("the whole wall"), text)
         text = await call(port, good, "cue_get_chat", ["key": "wall"])
@@ -195,7 +207,48 @@ enum ConnectorCheck {
         check("…and the wall has two", (try? context.fetchCount(FetchDescriptor<Word>())) == 2)
 
         Connector.shared.stop()
+
+        // A port another app has: the connector listens once it is given back.
+        let other = port + 1
+        guard let taken = listener(on: other) else {
+            check("a port taken by another", false, "couldn't take it")
+            return failures
+        }
+        Connector.shared.start(port: other, container: container, verifier: verifier)
+        try? await Task.sleep(for: .seconds(1))
+        if case .failed = Connector.shared.state {} else {
+            check("a port taken: it says so", false, "\(Connector.shared.state)")
+        }
+        close(taken)
+        for _ in 0..<80 where Connector.shared.state != .serving(other) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        check("a port taken, then given back: listening", Connector.shared.state == .serving(other),
+              "\(Connector.shared.state)")
+        response = await exchange(other, request("POST", body: #"{"jsonrpc":"2.0","id":9,"method":"ping"}"#, token: good))
+        check("…and answering", response.status == 200, "\(response.status)")
+        Connector.shared.stop()
         return failures
+    }
+
+    /// A plain socket listening on `port`, as another app's would, sharing it with nobody.
+    private static func listener(on port: UInt16) -> Int32? {
+        let socket = socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(socket, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, listen(socket, 1) == 0 else {
+            close(socket)
+            return nil
+        }
+        return socket
     }
 
     // MARK: Talking to it as Claude would

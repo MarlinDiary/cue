@@ -23,7 +23,7 @@ struct WordPicture: View {
     /// Whether there is a picture to show, or one on its way, so a card or page keeps room for it. `hasPicture`: whether
     /// the word has one, when the caller has already looked (reading the picture reads its file).
     static func isShown(for word: Word, hasPicture: Bool? = nil) -> Bool {
-        let has = hasPicture ?? (word.imageData != nil)
+        let has = hasPicture ?? (word.picture != nil)
         return has || isComing(for: word, hasPicture: has)
     }
 
@@ -32,21 +32,21 @@ struct WordPicture: View {
     /// 2026-10-07: "在图片出来之前，任何情况之下，这个波浪的文字都不能丢").
     static func isComing(for word: Word, hasPicture: Bool? = nil) -> Bool {
         if Illustrator.shared.isDrawing(word) { return true }
-        guard !(hasPicture ?? (word.imageData != nil)), AIAccess.isAvailable else { return false }
+        guard !(hasPicture ?? (word.picture != nil)), AIAccess.isAvailable else { return false }
         return Lexicographer.shared.isWriting(word) || Illustrator.shared.idea(for: word) != nil
             || word.entry?.pictureIdea != nil
     }
 
     /// Whether the finished picture is on show (or coming up), rather than the words standing in for it.
     static func showsPicture(for word: Word) -> Bool {
-        word.imageData != nil && !Illustrator.shared.isDrawing(word)
+        word.picture != nil && !Illustrator.shared.isDrawing(word)
     }
 
     var body: some View {
         // A picture in place with nothing coming in, as almost every card's is: just the picture, decoded away from the
         // main thread at the size it is shown (a wall flung through decoded every one of them whole, on the main thread,
         // inside a mask and a blur that showed nothing by then: 2026-12-16, 53 ms of missed frames a second).
-        let data = word.imageData
+        let data = word.picture
         if let data, !illustrator.isDrawing(word), illustrator.finished(for: word) == nil {
             SettledPicture(id: word.id, data: data, area: area, maxWidth: maxWidth, maxHeight: maxHeight)
         } else {
@@ -165,11 +165,17 @@ enum PictureCache {
     private static var order: [UUID] = []
 
     static func image(for word: Word) -> UIImage? {
-        guard let data = word.imageData else { return nil }
+        guard let data = word.picture else { return nil }
         if let cached = images[word.id], cached.data == data { return cached.image }
         guard let image = UIImage(data: data) else { return nil }
         keep(image, data: data, for: word.id)
         return image
+    }
+
+    /// The word's whole picture, if it is still here from forming or from review.
+    static func kept(id: UUID, size: Int) -> UIImage? {
+        guard let kept = images[id], kept.data.count == size else { return nil }
+        return kept.image
     }
 
     /// A picture already decoded elsewhere (`Illustrator`, as it arrives), so drawing it costs the main thread nothing.
@@ -196,8 +202,11 @@ struct SettledPicture: View {
     var body: some View {
         let key = Thumbnails.Key(id: id, size: data.count, pixels: Thumbnails.pixels(for: max(maxWidth, maxHeight) * displayScale))
         // Until this size is made, a smaller one already made stands in: the page zooming out of its card starts
-        // with the card's picture, rather than an empty room for the first frames of the zoom.
+        // with the card's picture, rather than an empty room for the first frames of the zoom. Of a picture that has only
+        // just formed none is made yet, and the one that formed stays till then: new pictures blinked out for a frame,
+        // a second and a half after they had come in (seen 2026-12-25).
         let image = Thumbnails.cached(key) ?? shown ?? Thumbnails.largestCached(id: id, size: data.count)
+            ?? PictureCache.kept(id: id, size: data.count)
         ZStack {
             // No fade: cards are made a little before they scroll into sight, and a fade kept SwiftUI animating every
             // frame of a fling (150 ms of the main thread a second, measured).

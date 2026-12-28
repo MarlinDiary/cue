@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
 /// little softer and grainier only when magnified), for about a quarter of the price ($0.015 a picture against $0.055)
 /// and in about 21 s rather than 37 (`ModelLab`'s comparison; user: "改成中等质量吧").
 ///
-/// The app calls OpenAI directly with the user's own API key from Settings.
+/// Asked of Cue's server, or of OpenAI directly with the user's own API key (`AIAccess`).
 enum ImageGenerator {
     /// Realistic objects, and people as hyperrealistic 1:6 collectible figures, so each word looks like a
     /// model someone spent days on. No shadows: the glass card has no floor to cast one on. One idea per picture,
@@ -29,7 +29,9 @@ enum ImageGenerator {
     /// waits for its entry before it is drawn. Only the finished picture is asked for: the rough stages the service
     /// can stream were tried on 2026-10-05/06 and dropped, since a smudge sharpening looked worse than the finished
     /// picture coming up out of a blur, and they cost about $0.007 a picture.
-    static func illustration(idea: String) async throws -> Data {
+    ///
+    /// `fresh` asks for a new one even when Cue's server has one of the idea in its shared library (a redraw).
+    static func illustration(idea: String, fresh: Bool) async throws -> Data {
         let access = try AIAccess.require()
         #if DEBUG
         // `-refuseDrawings <n>`: the first n pictures of a run are turned down as the safety system turns one down,
@@ -62,7 +64,7 @@ enum ImageGenerator {
             ])
             return try await fetch(request)
         case .points:
-            return try await fetch(CueServer.request("v1/picture", json: ["idea": idea], timeout: 120))
+            return try await fetch(CueServer.request("v1/picture", json: ["idea": idea, "fresh": fresh], timeout: 120))
         }
     }
 
@@ -74,11 +76,6 @@ enum ImageGenerator {
     /// judges the finished picture too). `answer` is all the service said, which names the reason when it can.
     nonisolated struct Refusal: Error {
         var answer: String
-    }
-
-    /// The service is busy or down for a moment: worth asking again shortly.
-    nonisolated struct Busy: Error {
-        var message: String
     }
 
     /// Fetches and trims the picture away from the main thread: a megabyte or two of base64 to decode.
@@ -95,12 +92,10 @@ enum ImageGenerator {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
             let error = json?["error"] as? [String: Any]
-            let message = error?["message"] as? String ?? "The image service returned an error."
             if error?["code"] as? String == "moderation_blocked" {
                 throw Refusal(answer: String(decoding: data, as: UTF8.self))
             }
-            if status >= 500 || error?["code"] as? String == "rate_limit_exceeded" { throw Busy(message: message) }
-            throw OpenAIError.server(message)
+            throw OpenAIError.refusal(status, error, or: "The image service returned an error.")
         }
         guard let first = (json?["data"] as? [[String: Any]])?.first, let base64 = first["b64_json"] as? String,
               let png = Data(base64Encoded: base64) else {

@@ -65,7 +65,9 @@ nonisolated final class LoopbackHTTPServer: @unchecked Sendable {
         self.handler = handler
     }
 
+    /// Listens on the port, in place of a listener there was.
     func start() throws {
+        stop()
         let parameters = NWParameters.tcp
         parameters.acceptLocalOnly = true
         parameters.allowLocalEndpointReuse = true
@@ -210,7 +212,10 @@ nonisolated private final class HTTPExchange: @unchecked Sendable {
             guard let end = data.range(of: lineEnd, in: index..<data.endIndex) else { return .incomplete }
             guard let line = String(data: data[index..<end.lowerBound], encoding: .ascii),
                   let size = Int(line.split(separator: ";").first.map(String.init)?
-                    .trimmingCharacters(in: .whitespaces) ?? "", radix: 16), size >= 0 else { return .invalid }
+                    .trimmingCharacters(in: .whitespaces) ?? "", radix: 16),
+                  // One larger than any body may be isn't waited for: near the largest number there is, the sum below
+                  // ended the app (found 2026-12-22).
+                  (0...maxBody).contains(size) else { return .invalid }
             index = end.upperBound
             if size == 0 {
                 // Any trailers end with an empty line.

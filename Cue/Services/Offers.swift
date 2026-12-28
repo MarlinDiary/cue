@@ -51,7 +51,7 @@ nonisolated enum OfferClient {
 }
 
 extension EnvironmentValues {
-    /// Puts a word on the wall as if it had been typed into the wall's field (`HomeView.add`): given by the wall to
+    /// Puts a word on the wall as if it had been typed into the wall's field (`WallAdding.add`): given by the wall to
     /// the conversations opened from it, for the words their answers offer.
     @Entry var keepOnWall: ((String) -> Void)? = nil
 }

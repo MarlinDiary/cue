@@ -3,7 +3,7 @@ import StoreKit
 
 /// The points packs, bought with Apple's in-app purchase and credited by Cue's server, which checks Apple's signature
 /// and credits each purchase once. A purchase is finished only once the server has credited it, so one cut off on its
-/// way is sent again (StoreKit hands unfinished ones back at launch).
+/// way is sent again (`deliverUnfinished`).
 ///
 /// Points are priced a little above what OpenAI charges, after Apple's 15% and the local tax (user, 2026-10-10: "我希望
 /// 微微赚钱，这样安全点"): about US$0.042 a point, a new word taking about one. The US$0.99 pack gives 20 rather than
@@ -15,97 +15,74 @@ final class PointStore {
     static let products = ["com.chenye.cue.points.20", "com.chenye.cue.points.48",
                            "com.chenye.cue.points.120", "com.chenye.cue.points.240"]
 
+    /// What the server says once it has given out a day's free points, for the points' part of Settings to say.
+    private(set) var notice: String?
+    /// Why the points of a pack just bought aren't there yet, to be told.
+    var delay: String?
+
     private let log = Logger(subsystem: "com.chenye.cue", category: "points")
     private var updates: Task<Void, Never>?
+    private var claimed = false
 
-    /// Whether this is TestFlight's install (or StoreKit testing's, in Xcode): there each tester is given their test
-    /// points (`Points.testPoints`) and nothing is sold, as each point is OpenAI cost paid for real (user, 2026-11-01:
-    /// "每人 50 点"; "能不能发一个…不带付费的？…以后再弄"). A purchase made there costs nothing, so the server gives no
-    /// more than the test points from those either.
-    private(set) var testFlight = false
-    /// TestFlight's record of this install, signed by Apple, which the server checks before giving the test points.
-    private var install: String?
-    private var testPointsClaimed = false
-    /// A pack that gave fewer points than it holds, its test points running out, to be told.
-    var shortfall: Shortfall?
-
-    struct Shortfall: Identifiable {
-        let id = UUID()
-        /// The points it gave, and the most an account gets.
-        let credited: Int
-        let limit: Int
-    }
-
-    /// Listens for purchases completed outside the app's own flow (approved by a parent, interrupted, made on another
-    /// device), and sends on any not yet credited.
+    /// Listens for purchases completed outside the app's own flow: approved by a parent, interrupted, made on another
+    /// device.
     func start() {
         guard updates == nil else { return }
         updates = Task {
-            for await result in Transaction.updates { await deliver(result) }
+            for await result in Transaction.updates { try? await deliver(result) }
         }
-        Task {
-            for await result in Transaction.unfinished { await deliver(result) }
-        }
-        Task { _ = await findInstall() }
     }
 
-    /// The App Store's record of this install, when TestFlight (or Xcode) made it rather than the App Store. DEBUG builds
-    /// only ask when told to (`-testFlight YES`), as StoreKit asks for an Apple Account where the app came from Xcode.
-    private func findInstall() async -> String? {
-        if let install { return install }
+    /// Has the server give the account its free points, by the App Store's record of this install, signed by Apple: 5, or
+    /// 50 in TestFlight, once for each Apple Account (server/src/routes.ts, `freePoints`). DEBUG builds only ask when
+    /// told to (`-freePoints YES`), as StoreKit asks for an Apple Account where the app came from Xcode.
+    func claimFreePoints() async {
         #if DEBUG
-        guard UserDefaults.standard.bool(forKey: "testFlight") else { return nil }
+        guard UserDefaults.standard.bool(forKey: "freePoints") else { return }
         #endif
-        guard let result = try? await AppTransaction.shared, case .verified(let app) = result,
-              app.environment != .production else { return nil }
-        install = result.jwsRepresentation
-        testFlight = true
-        return install
-    }
-
-    /// Has the server give the account TestFlight's points, which it does once per App Store account.
-    func claimTestPoints() async {
-        guard !testPointsClaimed, let install = await findInstall() else { return }
+        guard !claimed, let install = try? await AppTransaction.shared, case .verified = install else { return }
         do {
-            let request = try CueServer.request("v1/test-points", json: ["appTransaction": install], timeout: 15)
-            let (data, response) = try await URLSession.shared.data(for: request)
-            try CueServer.check(response)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                log.error("The server didn’t give TestFlight’s points: \(String(decoding: data, as: UTF8.self), privacy: .public)")
-                return
-            }
-            testPointsClaimed = true
+            _ = try await CueServer.reply("POST", "v1/free-points", json: ["appTransaction": install.jwsRepresentation])
+            claimed = true
+            notice = nil
         } catch {
-            log.error("TestFlight’s points couldn’t reach the server: \(String(describing: error), privacy: .public)")
+            if let refusal = error as? CueServer.Refusal, refusal.code == "given_out" { notice = refusal.message }
+            log.error("The free points didn’t come: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    /// Has the server credit a purchase, and finishes it once it has.
-    func deliver(_ result: VerificationResult<Transaction>) async {
+    /// Sends on the purchases the server hasn't credited yet: cut off on their way, or put off by it.
+    func deliverUnfinished() async {
+        for await result in Transaction.unfinished { try? await deliver(result) }
+    }
+
+    /// A pack just bought here: its points come at once, or it is told when they will.
+    func bought(_ result: VerificationResult<Transaction>) async {
+        do {
+            try await deliver(result)
+        } catch let refusal as CueServer.Refusal where refusal.code == "given_out" {
+            delay = refusal.message
+        } catch {
+            delay = String(localized: "Your purchase went through. Its points will be added as soon as Cue’s server can be reached.")
+        }
+    }
+
+    /// Has the server credit a purchase, and finishes it once it has. One made for an account deleted since waits until
+    /// there is another.
+    private func deliver(_ result: VerificationResult<Transaction>) async throws {
         guard case .verified(let transaction) = result else {
             log.error("A purchase StoreKit couldn’t verify was left unfinished.")
             return
         }
+        guard CueAccount.exists else { return }
         do {
-            let request = try CueServer.request("v1/purchase", json: ["transaction": result.jwsRepresentation],
-                                                timeout: 30)
-            let (data, response) = try await URLSession.shared.data(for: request)
-            try CueServer.check(response)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                log.error("The server didn’t credit a purchase: \(String(decoding: data, as: UTF8.self), privacy: .public)")
-                return
-            }
+            _ = try await CueServer.reply("POST", "v1/purchase", json: ["transaction": result.jwsRepresentation], timeout: 30)
             await transaction.finish()
-            let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let test = Points.TestPoints(reply)
-            Points.shared.testPoints = test
-            // A pack's id ends in its points.
-            if let credited = reply?["credited"] as? Int, let test,
-               let pack = transaction.productID.split(separator: ".").last.flatMap({ Int($0) }), credited < pack {
-                shortfall = Shortfall(credited: credited, limit: test.limit)
-            }
         } catch {
-            log.error("A purchase couldn’t reach the server: \(String(describing: error), privacy: .public)")
+            log.error("A purchase wasn’t credited: \(error.localizedDescription, privacy: .public)")
+            // Sent again in a while, unless the server turned it down.
+            if (error as? CueServer.Refusal)?.status ?? 500 >= 500 { Reconnection.shared.failed() }
+            throw error
         }
     }
 }

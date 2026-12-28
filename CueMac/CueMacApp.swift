@@ -9,7 +9,13 @@ struct CueMacApp: App {
     /// The words and the conversations, kept on the Mac and in the user's iCloud with the phone's (`CloudSync`).
     private let container: ModelContainer = {
         let schema = Schema([Word.self, Conversation.self, Voice.self, ReviewDay.self])
-        let configuration = ModelConfiguration(schema: schema, cloudKitDatabase: .private(CloudSync.container))
+        var configuration = ModelConfiguration(schema: schema, cloudKitDatabase: .private(CloudSync.container))
+        #if DEBUG
+        // The connector's check quits before anything is shown: the user's own words stay shut.
+        if UserDefaults.standard.bool(forKey: "connectorCheck") {
+            configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        }
+        #endif
         do {
             return try ModelContainer(for: schema, configurations: configuration)
         } catch {
@@ -28,9 +34,15 @@ struct CueMacApp: App {
         Chats.shared.attach(container.mainContext)
         Speech.shared.attach(container.mainContext)
         CloudSync.shared.start()
+        DayEnd.shared.start()
         PointStore.shared.start()
         // Its shortcut (⌥⇧Space unless changed in Settings) looks a word up from any app.
         Lookup.shared.attach(container: container, window: window)
+        // Cards whose entries never came are taken up whether or not the window is open.
+        WallAdding.follow = { [window] old, new in if window.picked == old { window.picked = new } }
+        WallAdding().keep(in: container.mainContext)
+        WallAdding.takeUpAll()
+        ReviewHistory.notePastDays(in: container.mainContext)
         // Claude's way in, once configured (`Connector`).
         Connector.shared.start(container: container)
     }
@@ -43,6 +55,8 @@ struct CueMacApp: App {
         .modelContainer(container)
         .defaultSize(width: 1180, height: 800)
         .commands { CueCommands(window: window) }
+        // Days reviewed on another device, as they come from iCloud (`ReviewHistory.notePastDays`).
+        .onChange(of: CloudSync.shared.imports) { ReviewHistory.notePastDays(in: container.mainContext) }
 
         Settings {
             SettingsView()
@@ -55,6 +69,9 @@ struct CueMacApp: App {
 /// in the Dock, or a word opened from the lookup, brings the window back.
 final class CueMacDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Answers still being written are stored as far as they have come.
+    func applicationWillTerminate(_ notification: Notification) { Chats.shared.saveAnswering() }
 }
 
 /// What the window shows: Words, Review or Ask AI beside the wall, the card picked on it, and the field asked for.
@@ -80,8 +97,8 @@ final class MacWindow {
     var wordChat = false
     /// Counted up for each Add a Word: the field takes the typing at each, wherever it was.
     var summons = 0
-    /// The day's review done: confetti over the whole window since when (`Celebration`).
-    var celebrating: Date?
+    /// The day's goal reached, and again: confetti over the whole window (`Celebration`), each since when.
+    var celebrations: [Date] = []
     /// Some of the wall's cards Ask AI handed over, to review on their own; none for the whole wall.
     var deck: Chat.Deck?
     /// A word looked up (`Lookup`) to go up on the wall, as if typed into its field.

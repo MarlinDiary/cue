@@ -5,7 +5,7 @@ import Foundation
 /// two words compared are a card each). Whether it is several is a quick question (`isSeveral`), asked as the typing
 /// pauses as whether it is a card the wall has is (`Lookahead`): a written answer takes a second and a half, which every
 /// word typed in Chinese would have waited for before its card began to be written. Only then, and only for several, the
-/// written answer (`items`), once the card for what was typed is up (`HomeView.add`).
+/// written answer (`items`), once the card for what was typed is up (`WallAdding`).
 nonisolated enum SplitClient {
     /// The most cards one line adds: a paragraph pasted by mistake would be dozens, each written and drawn.
     static let most = 10
@@ -20,7 +20,7 @@ nonisolated enum SplitClient {
     @MainActor
     final class Lookahead {
         private var text = ""
-        private var task: Task<Bool, Never>?
+        private var task: Task<Bool?, Never>?
         private var asked = false
 
         func typed(_ input: String) {
@@ -33,14 +33,14 @@ nonisolated enum SplitClient {
             guard !text.isEmpty, mayHoldSeveral(text) else { return }
             task = Task {
                 try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled else { return false }
+                guard !Task.isCancelled else { return nil }
                 asked = true
-                return (try? await isSeveral(text)) ?? false
+                return try? await isSeveral(text)
             }
         }
 
-        /// The question already out about `text`, handed over for its answer, or nil if none is.
-        func take(_ text: String) -> Task<Bool, Never>? {
+        /// The question already out about `text`, handed over for its answer (nil if none came), or nil if none is.
+        func take(_ text: String) -> Task<Bool?, Never>? {
             defer {
                 self.text = ""
                 task = nil
@@ -55,15 +55,15 @@ nonisolated enum SplitClient {
     }
 
     /// Whether `text` asks for several cards: one quick question to OpenAI's Decisions API (gpt-6-luna), as
-    /// `DuplicateCheck` asks, a quarter to half a second.
-    static func isSeveral(_ text: String) async throws -> Bool {
+    /// `DuplicateCheck` asks, a quarter to half a second. `timeout`: how long to wait for it on a poor connection.
+    static func isSeveral(_ text: String, timeout: TimeInterval = 2.5) async throws -> Bool {
         var request: URLRequest
         switch try AIAccess.require() {
         case .ownKey(let key):
             let choices = try JSONSerialization.jsonObject(with: Data(Prompts.text("count-choices").utf8))
             request = URLRequest(url: URL(string: "https://api.openai.com/v1/decisions")!)
             request.httpMethod = "POST"
-            request.timeoutInterval = 2.5
+            request.timeoutInterval = timeout
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: [
@@ -73,13 +73,14 @@ nonisolated enum SplitClient {
                                "choices": choices]],
             ] as [String: Any])
         case .points:
-            request = try CueServer.request("v1/count", json: ["input": text], timeout: 2.5)
+            request = try CueServer.request("v1/count", json: ["input": text], timeout: timeout)
         }
         let (data, response) = try await URLSession.shared.data(for: request)
         try CueServer.check(response)
-        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw OpenAIError.server((object?["error"] as? [String: Any])?["message"] as? String ?? "No answer came.")
+        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            throw OpenAIError.refusal(status, object?["error"] as? [String: Any], or: "No answer came.")
         }
         let answer = (object?["answers"] as? [[String: Any]])?.first
         return answer?["choice"] as? String == "several"
@@ -111,9 +112,10 @@ nonisolated enum SplitClient {
         }
         let (data, response) = try await URLSession.shared.data(for: request)
         try CueServer.check(response)
-        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw OpenAIError.server((object?["error"] as? [String: Any])?["message"] as? String ?? "No answer came.")
+        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            throw OpenAIError.refusal(status, object?["error"] as? [String: Any], or: "No answer came.")
         }
         let output = (object?["output"] as? [[String: Any]] ?? []).flatMap { $0["content"] as? [[String: Any]] ?? [] }
         let reply = output.first { $0["type"] as? String == "output_text" }?["text"] as? String ?? ""

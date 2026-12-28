@@ -1,0 +1,3 @@
+Read this aloud, word for word, and say nothing else:
+
+"{{text}}"

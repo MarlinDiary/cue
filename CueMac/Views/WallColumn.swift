@@ -77,7 +77,7 @@ struct WallColumn: View {
                 Button("Read Aloud", systemImage: "speaker.wave.2") {
                     Speech.shared.speak(word.text, from: UUID())
                 }
-                Button(word.hiddenFromReview ? "Show in Review" : "Don’t Show in Review",
+                Button(word.hiddenFromReview ? "Show in Review" : "Hide from Review",
                        systemImage: word.hiddenFromReview ? "eye" : "eye.slash") {
                     word.hiddenFromReview.toggle()
                     try? context.save()
@@ -142,10 +142,8 @@ struct AddWordField: View {
                 }
                 .padding(.vertical, 11)
                 .padding(.leading, 4)
-            DictationButton(owner: Self.owner, text: $text, asWords: true) {
-                focused.wrappedValue = true
-            }
-            .padding(.trailing, -2)
+            DictationButton(owner: Self.owner, text: $text, asWords: true, onDictated: { focused.wrappedValue = true })
+                .padding(.trailing, -2)
         }
         .glassEffect(.regular, in: .capsule)
         .contentShape(.capsule)

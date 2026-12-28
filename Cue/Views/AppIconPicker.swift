@@ -1,10 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// The app icons Cue offers: the same glass deck in muted colours. Sage is the primary icon (`AppIcon`); the others
-/// are alternate icons named `AppIcon-<Name>` (`ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES`), each an Icon Composer
-/// document in `AppIcons/`, so the system draws their dark, clear and tinted looks. `AppIconPreview-<Name>` is a
-/// rendered picture of each, light and dark, for the picker: an app icon can't be loaded as an image.
+/// The app icons Cue offers: the same quotation mark, its two marks lying over each other as glass, on muted grounds.
+/// Sage is the primary icon (`AppIcon`); the others are alternate icons named `AppIcon-<Name>`
+/// (`ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES`), each an Icon Composer document in `AppIcons/`, so the system draws
+/// their dark, clear and tinted looks. `AppIconPreview-<Name>` is a rendered picture of each, light and dark, for the
+/// picker: an app icon can't be loaded as an image. `tools/app_icons.py` draws them all.
 enum AppIconChoice: String, CaseIterable, Identifiable {
     case sage, ink, mist, indigo, heather, rose, clay, olive, teal, navy, graphite, moss
 
@@ -15,7 +16,9 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     /// `nil` for the primary icon.
     var alternateName: String? { self == .sage ? nil : "AppIcon-\(title)" }
 
-    var preview: Image { Image("AppIconPreview-\(title)") }
+    var previewName: String { "AppIconPreview-\(title)" }
+
+    var preview: Image { Image(previewName) }
 
     static var current: AppIconChoice {
         allCases.first { $0.alternateName == UIApplication.shared.alternateIconName } ?? .sage

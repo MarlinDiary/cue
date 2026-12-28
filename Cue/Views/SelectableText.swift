@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 
 /// An answer in the conversation: `MixedText` as it is set there, every line `lineHeight` tall, whose words can be
-/// selected with a long press, with the system's handles and menu (Copy, Look Up, Translate, Share), as text is in
-/// Notes and Safari (user, 2026-10-08: "如果我们长按回复过来的文字，我们应该是处于一个选中的状态"). SwiftUI's own text can
+/// selected with a long press, with the system's handles and menu (Copy, Look Up, Translate, Share; and Report, at its
+/// end), as text is in Notes and Safari (user, 2026-10-08: "如果我们长按回复过来的文字，我们应该是处于一个选中的状态"). SwiftUI's own text can
 /// be selected on iOS only as a whole, so the answer long-pressed turns, for as long as something in it is selected,
 /// into UIKit's text view set the same way, line for line, the word under the finger selected. The rest of the time
 /// it is SwiftUI's text, light to lay out: answers that were all text views took up to 12 ms each to make as they
@@ -20,6 +20,8 @@ struct SelectableText: View {
     @ScaledMetric(relativeTo: .body) private var lineHeight = SelectableText.lineHeight
     /// Where the long press began that is selecting words in the text, while it is.
     @State private var selecting: CGPoint?
+    /// The conversation's.
+    @Environment(Reports.self) private var reports: Reports?
 
     var body: some View {
         MixedText(text)
@@ -27,11 +29,16 @@ struct SelectableText: View {
             .opacity(selecting == nil ? 1 : 0)
             .overlay {
                 if let selecting {
-                    TextView(text: text, start: selecting) { self.selecting = nil }
+                    TextView(text: text, start: selecting, onReport: onReport) { self.selecting = nil }
                 }
             }
             .gesture(LongPress { selecting = $0 })
             .sensoryFeedback(.selection, trigger: selecting != nil) { _, now in now }
+    }
+
+    private var onReport: (() -> Void)? {
+        guard let reports, Reports.areTaken else { return nil }
+        return { reports.asking = .answer(text) }
     }
 
     /// A long press, with where it began.
@@ -54,6 +61,7 @@ struct SelectableText: View {
     private struct TextView: UIViewRepresentable {
         var text: String
         var start: CGPoint
+        var onReport: (() -> Void)?
         var onEnd: () -> Void
 
         func makeUIView(context: Context) -> Selecting {
@@ -72,6 +80,7 @@ struct SelectableText: View {
             view.delegate = context.coordinator
             view.onResign = { context.coordinator.onEnd() }
             context.coordinator.onEnd = onEnd
+            context.coordinator.onReport = onReport
             // Once it is in the window.
             DispatchQueue.main.async { context.coordinator.select(at: start, in: view) }
             return view
@@ -79,6 +88,7 @@ struct SelectableText: View {
 
         func updateUIView(_ view: Selecting, context: Context) {
             context.coordinator.onEnd = onEnd
+            context.coordinator.onReport = onReport
         }
 
         func sizeThatFits(_ proposal: ProposedViewSize, uiView view: Selecting, context: Context) -> CGSize? {
@@ -129,8 +139,9 @@ struct SelectableText: View {
             }
         }
 
-        final class Coordinator: NSObject, UITextViewDelegate {
+        final class Coordinator: NSObject, UITextViewDelegate, UIEditMenuInteractionDelegate {
             var onEnd: () -> Void = {}
+            var onReport: (() -> Void)?
 
             /// Selects the word at `point` and shows the system's menu for it, as a long press on text does.
             func select(at point: CGPoint, in view: UITextView) {
@@ -145,10 +156,30 @@ struct SelectableText: View {
                 // The text view's own menu shows only for a selection made by hand; this one offers what it would,
                 // from the text view, which has the focus and the selection.
                 let rect = view.firstRect(for: word)
-                let menu = UIEditMenuInteraction(delegate: nil)
+                let menu = UIEditMenuInteraction(delegate: self)
                 view.addInteraction(menu)
                 menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil,
                                                                    sourcePoint: CGPoint(x: rect.midX, y: rect.minY)))
+            }
+
+            func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                                     suggestedActions: [UIMenuElement]) -> UIMenu? {
+                menu(adding: suggestedActions)
+            }
+
+            func textView(_ textView: UITextView, editMenuForTextInRanges ranges: [NSValue],
+                          suggestedActions: [UIMenuElement]) -> UIMenu? {
+                menu(adding: suggestedActions)
+            }
+
+            /// The system's menu, with Report at its end.
+            private func menu(adding suggested: [UIMenuElement]) -> UIMenu? {
+                guard let onReport else { return nil }
+                return UIMenu(children: suggested + [
+                    UIAction(title: String(localized: "Report"), image: UIImage(systemName: "exclamationmark.bubble")) { _ in
+                        onReport()
+                    },
+                ])
             }
 
             /// Nothing selected any more, as after a tap: back to SwiftUI's text.

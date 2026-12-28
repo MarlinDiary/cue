@@ -77,15 +77,25 @@ nonisolated enum APIKeyStore {
     }
 }
 
-/// What can go wrong when calling OpenAI with the user's key.
+/// What can go wrong when asking OpenAI, with the user's key or through Cue's server.
 nonisolated enum OpenAIError: LocalizedError {
     case missingKey
     case server(String)
+    /// The service is busy or down for a moment: worth asking again shortly (`Error.isPassing`).
+    case busy(String)
 
     var errorDescription: String? {
         switch self {
         case .missingKey: "Add an OpenAI API key in Settings."
-        case .server(let message): message
+        case .server(let message), .busy(let message): message
         }
+    }
+
+    /// What a reply that isn't an answer comes to: its status, what it says under "error", and what to say when it says
+    /// nothing.
+    static func refusal(_ status: Int, _ error: [String: Any]?, or silent: String) -> OpenAIError {
+        let message = error?["message"] as? String ?? silent
+        let code = error?["code"] as? String
+        return status >= 500 || code == "rate_limit_exceeded" || code == "server_error" ? .busy(message) : .server(message)
     }
 }

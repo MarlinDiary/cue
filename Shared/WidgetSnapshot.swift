@@ -3,9 +3,9 @@ import Foundation
 /// What the widgets show, written out by the app into the container it shares with them, and read by them: they never
 /// open the word store itself, which stays the app's, with its syncing. The words to show in turn, one an hour, with
 /// their pictures as small files beside it, and today's review as it stands and as it will stand from each next day's
-/// start, so the ring turns over at 4 in the morning without the app.
+/// start, so the ring turns over as the day ends without the app.
 nonisolated struct WidgetSnapshot: Codable {
-    /// The words in the order to show them, the one most likely forgotten first.
+    /// The words in the order to show them, as review deals them.
     var words: [WidgetWord]
     /// Today's review from each moment on: as it stands now, then from each of the next days' starts, as it will stand if
     /// nothing more is reviewed.
@@ -14,6 +14,8 @@ nonisolated struct WidgetSnapshot: Codable {
     struct Stage: Codable {
         var from: Date
         var progress: Double
+        /// How often the ring has closed before the round it is on. Nil in what a Cue from before 2026-12-24 wrote.
+        var rounds: Int?
     }
 
     /// The container the app and its widgets share.
@@ -43,8 +45,9 @@ nonisolated struct WidgetSnapshot: Codable {
     }
 
     /// Today's review at `date`: the last stage begun by then.
-    func progress(at date: Date) -> Double {
-        (review.last { $0.from <= date } ?? review.first)?.progress ?? 0
+    func stage(at date: Date) -> Stage {
+        // Not `<=`, which the widgets, unlike the app, would call where it is missing (`DateOrder`).
+        review.last { !(date < $0.from) } ?? review.first ?? Stage(from: date, progress: 0)
     }
 
     /// The names of the pictures kept for the widgets.

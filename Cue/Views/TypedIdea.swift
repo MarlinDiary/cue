@@ -137,12 +137,12 @@ struct GenerationPlaceholder: View {
     }
 
     /// Set as the title is (its line limit, shrinking to fit) once they are to become it; up to four lines while they
-    /// wait.
+    /// wait. A single word never breaks.
     private func words(_ text: String, lines: Int, lean: Double) -> some View {
         Text(text)
             .font(font)
             .multilineTextAlignment(.center)
-            .lineLimit(lines)
+            .lineLimit(EntryStyle.isOneWord(text) ? 1 : lines)
             .minimumScaleFactor(0.6)
             .textRenderer(LeaningLines(lean: lean))
             .frame(width: width)

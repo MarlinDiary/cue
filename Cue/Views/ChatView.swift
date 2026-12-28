@@ -23,6 +23,7 @@ struct ChatView: View {
     /// As a tab (iPhone Duo): nothing to close.
     @Environment(\.asTab) private var asTab
     @Environment(\.verticalBar) private var verticalBar
+    @Environment(\.addInColumn) private var addInColumn
     @Environment(\.addWord) private var addWord
     @Query(sort: \Word.createdAt, order: .reverse) private var words: [Word]
     /// Whether the field has the keyboard (`ChatBar`'s focus, kept here).
@@ -39,21 +40,26 @@ struct ChatView: View {
     @State private var gate: AIGate?
     /// The word an answer offered that waits with the gate, tapped while it stood (`keep`); none while a question waits.
     @State private var gatedOffer: String?
+    /// Whether what waits with the gate is the last question, to be asked again (`askAgain`).
+    @State private var gatedRetry = false
+    @State private var reports = Reports()
     /// The offered words tapped since the conversation was opened, as compared (`EntryStyle.key`): ticked at the tap,
     /// before their cards are in.
     @State private var keeping: Set<String> = []
     /// Puts a word on the wall as if it had been typed there: the wall's, which the conversation was opened from.
     @Environment(\.keepOnWall) private var keepOnWall
-    /// The deck an answer handed over that is being reviewed (`DeckCapsule`).
+    /// The deck an answer handed over that is being reviewed (`DeckCapsule`), over the conversation; as a tab, over all of
+    /// them.
     @State private var reviewing: Chat.Deck?
+    @Environment(\.openDeck) private var openDeck
     /// Where what is kept on a word's page from its conversation is saved.
     @Environment(\.modelContext) private var modelContext
     /// Whether the keyboard is going as a question is asked: the question goes up to the top with it (`riseWithKeyboard`).
     @State private var risesWithKeyboard = false
     /// Whether the conversation is laid out: from just after the page began to come up (`onAppear`).
     @State private var shown = false
-    /// How far below the top of the screen the conversation's content begins: under the status and navigation bars.
-    @State private var top: CGFloat = 0
+    /// The page between the bars, any keyboard aside.
+    @State private var page = Page()
     /// How tall the question last asked and what follows it are, without the room kept under them.
     @State private var latest: CGFloat = 0
     /// Whether the conversation is scrolled to its end.
@@ -72,10 +78,6 @@ struct ChatView: View {
     @State private var keyboardGoing = false
     /// The input bar's height: taller as a question runs on to more lines.
     @State private var barHeight = WallMetrics.barHeight
-    /// The screen the conversation has, keyboard aside: how tall, where its safe area begins at the top, and how far up
-    /// from the foot it ends (where a tab bar along the foot begins). Taken only with no keyboard on the screen
-    /// (`Screen`).
-    @State private var screen = Screen()
     /// The conversation's scroll view and what moving it with the keyboard needs, kept out of the view's state.
     @State private var scrolled = Scrolled()
     /// Whether a finger is dragging the conversation.
@@ -90,8 +92,8 @@ struct ChatView: View {
     @State private var farFromEnd = false
     /// Whether the first question of the conversation is about to rise from the field: held down there for a frame.
     @State private var lifting = false
-    /// When the conversation began to vanish, while it is being deleted (`vanish`).
-    @State private var vanishing: Date?
+    /// Whether the conversation is going out of sight, being deleted (`vanish`).
+    @State private var vanishing = false
     /// Answers' lines, set as they are once written (`SelectableText`), for the answers vanishing.
     @ScaledMetric(relativeTo: .body) private var lineHeight = SelectableText.lineHeight
     private let chats = Chats.shared
@@ -143,32 +145,26 @@ struct ChatView: View {
                            noted: Set(topicWord?.notes.map(\.id) ?? []))
         // The room under the question last asked: the screen between the bars, keyboard and all. It grows and shrinks
         // as the keyboard goes and comes, so the question stays where it is.
-        let room = max(screen.height + screen.top - top - 2 * Self.margin - WallMetrics.barHeight
+        let room = max(page.height - 2 * Self.margin - WallMetrics.barHeight
                        - max(Self.barBottom(keyboardRoom: roomKeyboard), footFloor) + footShift, 0)
         let _ = scrolled.note(room: kept ? room : nil, latest: latest)
-        let screenTop = screen.top
         NavigationStack {
             ScrollView {
-                if shown { transcript(messages, answering: answering, split: split, room: room, wall: wall) }
+                if shown {
+                    transcript(messages, answering: answering, split: split, room: room, wall: wall)
+                        // Deleted, it is gone at once, its words having gone out of sight (`vanish`): faded with the
+                        // empty conversation's coming, all that was said before them ran past as it went up to its top.
+                        .animation(messages.isEmpty ? nil : .smooth(duration: 0.5), value: messages.isEmpty)
+                }
             }
             .contentMargins(.horizontal, Self.side, for: .scrollContent)
             // Under the navigation bar in margins of its own, not the safe area: SwiftUI keeps a scroll view's
             // insets to about 60% of its height by taking from its safe area, so with the room for the emoji keys
             // (taller than the letters') it took the bar's 53 pt away, and the conversation went up under the bar
             // by as much (iOS 27; on the phone the letters' room leaves it just under that).
-            .contentMargins(.top, top + Self.margin, for: .scrollContent)
-            .contentMargins(.top, top, for: .scrollIndicators)
+            .contentMargins(.top, page.top + Self.margin, for: .scrollContent)
+            .contentMargins(.top, page.top, for: .scrollIndicators)
             .ignoresSafeArea(edges: .top)
-            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { inset in
-                // Where the navigation bar ends. While the keyboard is up SwiftUI takes from it, all of it with the emoji
-                // keys and a little more or less on every frame of a keyboard dragged down, and then only a larger
-                // value is the bar's own. Followed, each change laid the page out again, which changed it again, some
-                // sixty times in one frame (measured in the simulator, 2026-10-09): the conversation and the keyboard
-                // stopped under the finger for up to 180 ms on the phone, and the empty page's placeholder jumped
-                // (user's recording, 2026-10-09 20:24).
-                guard inset > screenTop + 30 else { return }
-                if !keyboardUp || inset > top { top = inset }
-            }
             // The conversation's own room under its end: the home indicator's, the bar's, and the keyboard's while
             // it is up, as the wall keeps its own (`BarRoom`). Left to SwiftUI, the conversation was laid out again
             // on every frame of a keyboard dragged down by the finger, and the bar, on the screen's safe area,
@@ -249,11 +245,13 @@ struct ChatView: View {
             // centred in the conversation's room, it jumped by half the keyboard in a single frame as the room came
             // in.
             .overlay {
-                if messages.isEmpty {
+                // Only once it is known to be empty: opened for the first time since the app started, a conversation
+                // showed as an empty one for a moment before it was read.
+                if messages.isEmpty, chats.isOpen(key) {
                     KeyboardRidingBar(restingGap: restingGap + WallMetrics.barHeight + Self.margin,
                                       raisedGap: WallMetrics.barInsetOverKeyboard + WallMetrics.barHeight + Self.margin,
-                                      fillsAbove: true, top: top + Self.margin) {
-                        ContentUnavailableView("No Questions Yet", systemImage: "sparkle")
+                                      fillsAbove: true, top: page.top + Self.margin) {
+                        ContentUnavailableView("No Questions Yet", image: "ask")
                     }
                     .ignoresSafeArea()
                     // Faded, not blurred in, as the empty wall is: around the container, `.blurReplace` or
@@ -291,15 +289,23 @@ struct ChatView: View {
             .overlay {
                 KeyboardRidingBar(restingGap: restingGap,
                                   raisedGap: WallMetrics.barInsetOverKeyboard,
+                                  // As wide as the conversation above it, on a wide screen.
+                                  widest: WallMetrics.readableWidth + 2 * WallMetrics.barInset,
                                   onTouch: { scrolled.carrier?.carry() }) {
                     ChatBar(text: draft, answering: answering, focused: $focused, height: $barHeight,
                             onSend: { send(draft.wrappedValue) }, onStop: { chats.stop(key) })
-                        // As wide as the conversation above it, on a wide screen.
-                        .frame(maxWidth: WallMetrics.readableWidth + 2 * WallMetrics.barInset)
-                        .frame(maxWidth: .infinity)
                 }
                 .ignoresSafeArea()
             }
+            // Not by a GeometryReader around the conversation: every message and its capsules were made and laid out again
+            // for it on every frame of a keyboard dragged down, its values the same each time (measured in the simulator:
+            // 25 times in one drag, frames of 55–65 ms; user, 2026-12-16: "把这个输入窗拿弄出来，然后往下滑，试图去掉这个
+            // 输入框的时候…是卡的").
+            .onGeometryChange(for: Page.self) { geometry in
+                Page(height: geometry.size.height, top: geometry.safeAreaInsets.top,
+                     bottom: geometry.safeAreaInsets.bottom)
+            } action: { page = $0 }
+            .modifier(StandsAtOnce())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             // The wall's conversation shows no title, which only said again what was tapped to come here (user,
@@ -311,7 +317,7 @@ struct ChatView: View {
                         Button(role: .close) { dismiss() }
                     }
                 }
-                if let addWord {
+                if addInColumn, let addWord {
                     ToolbarItem(placement: .bottomBar) { AddWordButton(action: addWord) }
                 }
                 // Delete, for the whole conversation (user, 2026-10-08: "为什么要弄个这个写字的按钮？…还不如弄个删除呢。
@@ -321,7 +327,7 @@ struct ChatView: View {
                 // into the question as Photos' does.
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Delete Conversation", systemImage: "trash") { confirmingDelete = true }
-                        .disabled(messages.isEmpty || vanishing != nil)
+                        .disabled(messages.isEmpty || vanishing)
                         .confirmationDialog("Delete Conversation", isPresented: $confirmingDelete,
                                             titleVisibility: .hidden) {
                             Button("Delete Conversation", role: .destructive, action: vanish)
@@ -331,42 +337,15 @@ struct ChatView: View {
                 }
             }
         }
-        // The screen, read inside the room the keyboard is kept out of, and taken only with no keyboard on the screen
-        // (user, 2026-12-16, of a keyboard dragged down: "把这个输入窗拿弄出来，然后往下滑，试图去掉这个输入框的时候…是卡的").
-        // Read by a GeometryReader around the conversation, every message and its capsules were made and laid out again
-        // on every frame of a keyboard dragged down, the reader's values the same each time (measured in the simulator:
-        // 25 times in one drag, frames of 55–65 ms); read outside that room, the keyboard was part of it, and the
-        // conversation was laid out again for that as well (frames of up to 170 ms); and inside it, it still dips for a
-        // few frames as the keys come down past the tab bar.
-        .onGeometryChange(for: Screen.self) { geometry in
-            Screen(height: geometry.size.height, top: geometry.safeAreaInsets.top,
-                   bottom: geometry.safeAreaInsets.bottom)
-        } action: { measured in
-            scrolled.screen = measured
-            if !scrolled.keyboardShown { screen = measured }
-        }
         .ignoresSafeArea(.keyboard, edges: .bottom)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
-            scrolled.keyboardShown = false
-            if let measured = scrolled.screen, measured != screen { screen = measured }
-        }
         // The caret in the text's own colour, never the system's blue.
         .tint(.primary)
-        // A deck an answer handed over, reviewed on its own, coming up as review does from the wall's Review button. Not
-        // zoomed out of its capsule: on the way back the page was squeezed into the capsule's shape, its card and the
-        // capsule's name drawn over each other, both stretched.
-        .fullScreenCover(item: $reviewing) { deck in
-            ReviewView(deck: deck)
-                // A cover of its own, closed with ✕, though the conversation is a tab.
-                .environment(\.asTab, false)
-                .environment(\.addWord, nil)
-        }
+        .modifier(DeckReview(deck: $reviewing))
+        .environment(reports)
+        .modifier(AsksToReport(reports: reports))
         .sheet(item: $gate) { gate in
             AIGateSheet(gate: gate) {
-                Task {
-                    await Points.shared.refresh()
-                    if let word = gatedOffer { keep(word) } else { send(draft.wrappedValue) }
-                }
+                if let word = gatedOffer { keep(word) } else if gatedRetry { askAgain() } else { send(draft.wrappedValue) }
             }
         }
         // Following an answer down ends with it.
@@ -497,22 +476,34 @@ struct ChatView: View {
     private func vanish() {
         chats.stop(key)
         following = false
-        vanishing = .now
+        scrolled.vanished = 0
+        scrolled.vanishFrame = nil
+        vanishing = true
         Task {
-            try? await Task.sleep(for: .seconds(VanishRenderer.duration))
-            chats.clear(key)
-            asked = nil
-            vanishing = nil
+            // Until its last character has gone; a moment at most, should its frames stop (the app left, or the tab).
+            let limit = ContinuousClock.now + .seconds(1.5)
+            repeat {
+                try? await Task.sleep(for: .milliseconds(20))
+            } while scrolled.vanished < VanishRenderer.duration && ContinuousClock.now < limit
+            finishVanishing()
         }
+    }
+
+    /// The conversation going out of sight is gone: at once if something is asked before it has.
+    private func finishVanishing() {
+        guard vanishing else { return }
+        chats.clear(key)
+        asked = nil
+        vanishing = false
     }
 
     /// The keyboard is coming: its room comes in at once, under the keyboard before it has moved, and the conversation
     /// goes to where its end will be with it, in the keyboard's own animation (scrolled by SwiftUI, it stood still while
     /// the keyboard's coming held the main thread, then jumped).
     private func keyboardWillShow(_ note: Notification) {
+        guard note.keyboardFrame != nil else { return }
         let room = max((UIWindow.shown?.keyboardHeight(note) ?? 0) - WallMetrics.homeIndicator, 0)
         let coming = !keyboardUp
-        scrolled.keyboardShown = true
         keyboardUp = true
         keyboardGoing = false
         if coming, let scrollView = scrolled.scrollView {
@@ -645,13 +636,13 @@ struct ChatView: View {
     /// The lowest the bar's bottom comes, above the home indicator's room: over a tab bar along the foot; anywhere
     /// otherwise.
     private var footFloor: CGFloat {
-        tabBarAlongFoot ? screen.bottom + Self.overTabBar - WallMetrics.homeIndicator : -.infinity
+        tabBarAlongFoot ? page.bottom + Self.overTabBar - WallMetrics.homeIndicator : -.infinity
     }
 
     /// How much higher the safe area ends than the home indicator's room, where a tab bar runs along the foot.
-    private var footShift: CGFloat { tabBarAlongFoot ? screen.bottom - WallMetrics.homeIndicator : 0 }
+    private var footShift: CGFloat { tabBarAlongFoot ? page.bottom - WallMetrics.homeIndicator : 0 }
 
-    private static let overTabBar: CGFloat = 10
+    static let overTabBar: CGFloat = 10
 
     /// The room under the conversation: the home indicator's, the bar's, and the keyboard's while it is up.
     private var bottomRoom: CGFloat { WallMetrics.homeIndicator + barBottom + barHeight }
@@ -690,14 +681,26 @@ struct ChatView: View {
             guard scrollView !== self.scrollView else { return }
             self.scrollView = scrollView
             carrier = GlideCarrier(scrollView)
+            scrollView.leaveKeyboardAside()
         }
 
         var room: CGFloat?
         var latest: CGFloat = 0
-        /// Whether a keyboard is on the screen, from its coming until it has gone, and the screen as last measured
-        /// (`screen`), kept while it was.
-        var keyboardShown = false
-        var screen: Screen?
+        /// The messages in sight, noted while the question to delete them all is open (`sighting`).
+        var inSight: Set<Chat.Message.ID> = []
+        /// How far they have gone out of sight, in seconds, and the last frame of it (`vanished(at:)`).
+        var vanished: TimeInterval = 0
+        var vanishFrame: Date?
+
+        /// How far the conversation has gone out of sight at a frame. A late frame counts as a short one: the app is held
+        /// up for a moment as a long conversation sets off, and by the clock its words were gone before they were seen
+        /// going.
+        func vanished(at frame: Date) -> TimeInterval {
+            let last = vanishFrame ?? frame
+            vanished += min(max(frame.timeIntervalSince(last), 0), 1 / 30)
+            vanishFrame = max(frame, last)
+            return vanished
+        }
         #if DEBUG
         var meter: AnyObject?
         #endif
@@ -717,9 +720,9 @@ struct ChatView: View {
         var noted: Set<UUID>
     }
 
-    /// The screen the conversation has, keyboard aside: how tall, and how far in from the top and the foot its safe
-    /// area begins.
-    nonisolated struct Screen: Equatable, Sendable {
+    /// The page between the bars: how tall it is, how far below the top of the screen it begins, under the status and
+    /// navigation bars, and how far up from the foot it ends, over the home indicator, or a tab bar along the foot.
+    nonisolated struct Page: Equatable, Sendable {
         var height: CGFloat = 0
         var top: CGFloat = 0
         var bottom: CGFloat = WallMetrics.homeIndicator
@@ -734,13 +737,25 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func row(_ message: Chat.Message, writing: Bool, vanishing: Date?, wall: WallNow) -> some View {
-        if let vanishing {
+    private func row(_ message: Chat.Message, writing: Bool, vanishing: Bool, wall: WallNow) -> some View {
+        if vanishing, scrolled.inSight.contains(message.id) {
             TimelineView(.animation) { context in
-                vanishingRow(message, elapsed: context.date.timeIntervalSince(vanishing), wall: wall)
+                vanishingRow(message, elapsed: scrolled.vanished(at: context.date), wall: wall)
             }
         } else {
             row(message, writing: writing, wall: wall)
+                .background { if confirmingDelete { sighting(of: message.id) } }
+        }
+    }
+
+    /// Notes whether a message is in sight, while the question to delete the conversation is open: only those are set over
+    /// again to go out of sight (`vanishingRow`). With all of a long conversation's, the app was held up for longer than
+    /// their going takes (1.1 s for 20 questions in the simulator), and they were gone at once (found 2026-12-22).
+    private func sighting(of id: Chat.Message.ID) -> some View {
+        Color.clear.onGeometryChange(for: Bool.self) { proxy in
+            proxy.bounds(of: .scrollView)?.intersects(CGRect(origin: .zero, size: proxy.size)) ?? true
+        } action: { [scrolled] shown in
+            if shown { scrolled.inSight.insert(id) } else { scrolled.inSight.remove(id) }
         }
     }
 
@@ -769,7 +784,9 @@ struct ChatView: View {
                         let count = deck.words.filter(wall.ids.contains).count
                         if count > 0 {
                             Unfolding(since: chats.dealtAt[message.id]) {
-                                DeckCapsule(title: deck.title, count: count) { reviewing = deck }
+                                DeckCapsule(title: deck.title, count: count) {
+                                    if let openDeck { openDeck(deck) } else { reviewing = deck }
+                                }
                                     .padding(.top, message.text.isEmpty ? 0 : Self.offerGap)
                             }
                         }
@@ -848,13 +865,20 @@ struct ChatView: View {
         }
     }
 
-    /// Why the last answer didn't come, if it didn't.
+    /// Under a question whose answer didn't come, or was cut off: why, if it is known, and a way to ask it again.
     @ViewBuilder
     private var failure: some View {
-        if let failure = chats.failures[key] {
-            Text(failure)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+        if chats.unanswered(in: key) != nil {
+            VStack(alignment: .leading, spacing: 12) {
+                if let failure = chats.failures[key] {
+                    Text(failure)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                RetryCapsule(action: askAgain)
+            }
+            .opacity(vanishing ? 0 : 1)
+            .animation(.smooth(duration: 0.3), value: vanishing)
         }
     }
 
@@ -871,11 +895,13 @@ struct ChatView: View {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !chats.answering.contains(key) else { return }
         // The question waits in the field while the user agrees to AI, tops up their points or enters a key.
-        if let stop = AIGate.check(needing: Points.question) {
+        if let stop = AIGate.check(needing: chats.points(in: key)) {
             hold(at: stop)
             return
         }
+        finishVanishing()
         draft.wrappedValue = ""
+        gatedRetry = false
         following = false
         // Asked from far up the conversation: to its end at once, and the question rises from there, rather than the
         // whole conversation flying past.
@@ -905,10 +931,11 @@ struct ChatView: View {
     /// went, and the question sent on agreeing left it up, `focused` having gone false already (iPhone Duo, 2026-11-01,
     /// the first question on a new phone: "发完了它也不自动地把键盘落下去"). Put away through `focused`, the field, hosted
     /// apart in the bar, let go of it only after the sheet had come, on the phone.
-    private func hold(at stop: AIGate, offering word: String? = nil) {
+    private func hold(at stop: AIGate, offering word: String? = nil, again: Bool = false) {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         focused = false
         gatedOffer = word
+        gatedRetry = again
         gate = stop
     }
 
@@ -961,6 +988,26 @@ struct ChatView: View {
         lifting = first
         asked = chats.send(question, in: key, context: context, saved: words.map { (text: $0.text, id: $0.id) },
                            about: topicWord?.text)
+        lift(first: first)
+    }
+
+    /// Asks the last question again, its answer not having come or having been cut off, and lifts it to the top as it was
+    /// when it was asked.
+    private func askAgain() {
+        if let stop = AIGate.check(needing: chats.points(in: key)) {
+            hold(at: stop, again: true)
+            return
+        }
+        gatedRetry = false
+        following = false
+        guard let question = chats.retry(in: key, context: context, saved: words.map { (text: $0.text, id: $0.id) },
+                                         about: topicWord?.text) else { return }
+        asked = question
+        lift(first: false)
+    }
+
+    /// Takes the question just asked up to the top.
+    private func lift(first: Bool) {
         // The question goes up with the keyboard as it goes (`riseWithKeyboard`); without one on the screen, by itself.
         risesWithKeyboard = keyboardUp && !first
         focused = false
@@ -1034,6 +1081,53 @@ private struct Unfolding<Content: View>: View {
     private static var growing: Double { duration * 1.3 }
 }
 
+/// The symbol a capsule under an answer begins with, as large beside its words at every text size: at a fixed 14 pt it
+/// was a speck beside large ones (seen 2026-12-25).
+private struct CapsuleSymbol: View {
+    let name: String
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 14
+    /// As wide whichever it is: the tick, wider than the plus, cut short a word laid out for the plus.
+    @ScaledMetric(relativeTo: .body) private var width: CGFloat = 16
+
+    var body: some View {
+        Image(systemName: name)
+            .font(.system(size: size, weight: .semibold))
+            .contentTransition(.symbolEffect(.replace))
+            .frame(minWidth: width)
+    }
+}
+
+/// The room a capsule under an answer has round its one line: 40 pt high, or more where the text is larger.
+private struct CapsuleRoom: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(minHeight: 40)
+    }
+}
+
+/// Asks a question again whose answer didn't come or was cut off, under what came of it: a glass capsule, as what
+/// answers offer is.
+private struct RetryCapsule: View {
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                CapsuleSymbol(name: "arrow.clockwise")
+                Text("Try Again")
+                    .font(.body.weight(.semibold))
+            }
+            .modifier(CapsuleRoom())
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+}
+
 /// What a word's conversation can keep on its page from an answer and its question (`WordNote`), under the answer: one
 /// glass capsule, as the words answers offer are; tapped, the note goes under You Asked on the word's page, and the
 /// capsule says so, as it does while the note is there (user, 2026-10-18).
@@ -1046,21 +1140,30 @@ private struct NoteCapsule: View {
             if !kept { onKeep() }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: kept ? "checkmark" : "plus")
-                    .font(.system(size: 14, weight: .semibold))
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 16)
+                CapsuleSymbol(name: kept ? "checkmark" : "plus")
                 Text(kept ? "Added to Card" : "Add to Card")
                     .font(.body.weight(.semibold))
             }
-            .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(height: 40)
+            .modifier(CapsuleRoom())
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
         .glassEffect(kept ? .regular : .regular.interactive(), in: .capsule)
         .animation(.smooth(duration: 0.35), value: kept)
+    }
+}
+
+/// A deck an answer handed over, reviewed on its own over the whole screen, coming up as review does from the wall's
+/// Review button. Not zoomed out of its capsule: on the way back the page was squeezed into the capsule's shape, its card
+/// and the capsule's name drawn over each other, both stretched.
+struct DeckReview: ViewModifier {
+    @Binding var deck: Chat.Deck?
+    var onDismiss: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(item: $deck, onDismiss: onDismiss) { deck in
+            ReviewView(deck: deck).modifier(ReadsVerticalBar())
+        }
     }
 }
 
@@ -1076,8 +1179,7 @@ private struct DeckCapsule: View {
     var body: some View {
         Button(action: onOpen) {
             HStack(spacing: 6) {
-                Image(systemName: "rectangle.stack")
-                    .font(.system(size: 14, weight: .semibold))
+                CapsuleSymbol(name: "rectangle.stack")
                 Text(title)
                     .font(.body.weight(.semibold))
                 Text(count, format: .number)
@@ -1085,9 +1187,7 @@ private struct DeckCapsule: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
-            .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(height: 40)
+            .modifier(CapsuleRoom())
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
@@ -1156,11 +1256,7 @@ private struct OfferCapsules: View {
     /// A plus, the word in the answer's serif and, with `meaning`, its meaning; once kept, a tick and the word.
     private func label(_ offer: Chat.Offer, kept: Bool, meaning: Bool) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: kept ? "checkmark" : "plus")
-                .font(.system(size: 14, weight: .semibold))
-                .contentTransition(.symbolEffect(.replace))
-                // As wide either way: the tick, wider than the plus, cut short a word laid out for the plus.
-                .frame(width: 16)
+            CapsuleSymbol(name: kept ? "checkmark" : "plus")
             Text(offer.word)
                 .font(.system(.body, design: .serif).weight(.semibold))
             if meaning && !kept {
@@ -1172,9 +1268,7 @@ private struct OfferCapsules: View {
                     .transition(.opacity.animation(.easeOut(duration: 0.12)))
             }
         }
-        .lineLimit(1)
-        .padding(.horizontal, 14)
-        .frame(height: 40)
+        .modifier(CapsuleRoom())
     }
 }
 
@@ -1243,7 +1337,8 @@ private struct ChatBar: View {
         .animation(.smooth(duration: 0.3), value: inField)
         .onChange(of: fieldFocused) { _, now in if focused != now { focused = now } }
         .onChange(of: focused, initial: true) { _, now in if fieldFocused != now { fieldFocused = now } }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+            guard note.keyboardFrame != nil else { return }
             withAnimation(.smooth) { raised = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in

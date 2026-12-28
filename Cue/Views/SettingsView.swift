@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// Settings, opened from the More menu on the wall: how the wall's cards are ordered, the app icon, and how the app
-/// reaches AI: with points, or with the user's own OpenAI API key.
+/// Settings, opened from the More menu on the wall: how the wall's cards are ordered, when a day of review ends, the app
+/// icon, the points AI is paid for with, or the user's own OpenAI API key instead where it is taken
+/// (`AIAccess.takesOwnKey`), and the app's pages on the web.
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var key = APIKeyStore.openAIKey ?? ""
     @State private var access = AIAccess.mode
     @AppStorage(HomeView.Order.storageKey) private var order: HomeView.Order = .newest
 
@@ -18,40 +18,37 @@ struct SettingsView: View {
                     .pickerStyle(.inline)
                     .labelsHidden()
                 }
-                AppIconRow()
                 Section {
-                    Picker("AI", selection: $access) {
-                        Text("Points").tag(AIAccess.Mode.points)
-                        Text("My OpenAI Key").tag(AIAccess.Mode.ownKey)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                } header: {
-                    Text("AI")
+                    DayEndPicker()
                 } footer: {
-                    Text(access == .points
-                         ? "Cue’s server writes, draws and answers for you, paid for with points."
-                         : "This device asks OpenAI directly, billed to your own OpenAI account.")
+                    Text("Reviews before then count for the day before.")
+                }
+                AppIconRow()
+                if AIAccess.takesOwnKey {
+                    Section {
+                        Picker("AI", selection: $access) {
+                            Text("Points").tag(AIAccess.Mode.points)
+                            Text("My OpenAI Key").tag(AIAccess.Mode.ownKey)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    } header: {
+                        Text("AI")
+                    } footer: {
+                        Text(access == .points
+                             ? "Cue’s server writes, draws and answers for you, paid for with points."
+                             : "This device asks OpenAI directly, billed to your own OpenAI account.")
+                    }
                 }
                 if access == .points {
                     PointsSection()
+                    DeleteAccountSection()
                 } else {
-                    Section {
-                        SecureField("sk-…", text: $key)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            // The caret in the text's own colour, as in the wall's field.
-                            .tint(Color.primary)
-                    } header: {
-                        Text("OpenAI API Key")
-                    } footer: {
-                        Text("It’s kept in your iCloud Keychain, so your other devices have it too, and only sent to OpenAI.")
-                    }
-                    if !key.isEmpty {
-                        Section {
-                            Button("Remove Key", role: .destructive) { key = "" }
-                        }
-                    }
+                    KeySection()
+                }
+                Section {
+                    Link("Privacy Policy", destination: URL(string: "https://chenyeni.com/cue/privacy/")!)
+                    Link("Support", destination: URL(string: "https://chenyeni.com/cue/")!)
                 }
             }
             .modifier(PointPurchases())
@@ -62,7 +59,6 @@ struct SettingsView: View {
                     Button(role: .confirm) { dismiss() }
                 }
             }
-            .onChange(of: key) { APIKeyStore.setOpenAIKey(key) }
             .onChange(of: access) { AIAccess.mode = access }
         }
     }

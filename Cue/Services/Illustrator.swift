@@ -19,6 +19,8 @@ final class Illustrator {
     /// words, which lean into its shape and take its colours as they go; forgotten once that is over.
     @ObservationIgnored private(set) var finishedAt = PerWord<Date>()
     @ObservationIgnored private(set) var traces = PerWord<Silhouette.Trace>()
+    /// Words whose pictures a poor connection cut off, drawn again once there is one (`WallAdding.takeUpLeft`).
+    @ObservationIgnored private(set) var cutOff: Set<UUID> = []
 
     private let log = Logger(subsystem: "com.chenye.cue", category: "drawing")
 
@@ -35,15 +37,17 @@ final class Illustrator {
     /// Nothing that goes wrong is shown: the picture's words stay in its place. A picture the safety system turns down
     /// is drawn again from a brief written to pass, the same meaning shown another way, up to twice (user, 2026-10-07:
     /// "不能直接给用户报错，而是去找到更不会出问题的提示词"); one cut off by the network, or by a service busy for a moment,
-    /// is asked for again once the app is back, up to twice. One that still doesn't come is drawn again when its page
-    /// opens or the app starts.
+    /// is asked for again once the app is back, up to twice. One that still doesn't come is drawn again once there is a
+    /// connection (`cutOff`), when its page opens or as the app starts.
     func draw(_ word: Word, idea: String? = nil) {
         // Another device of the user's writing or drawing it: its picture comes from there (`WordWork`).
         guard AIAccess.isAvailable, let context = word.modelContext, let idea = idea ?? word.entry?.pictureIdea,
               !drawing.contains(word.id), !word.isWorkedOnElsewhere else { return }
         let id = word.id
+        cutOff.remove(id)
+        let again = word.imageData != nil
         // The words come in now, unless they are in place already: a picture still owed from before keeps its words.
-        begin(id, idea: idea, typing: word.imageData != nil || word.entry?.pictureIdea == nil)
+        begin(id, idea: idea, typing: again || word.entry?.pictureIdea == nil)
         word.startWork()
         Task {
             defer {
@@ -57,7 +61,7 @@ final class Illustrator {
             var rewrites = 0, retries = 0
             while true {
                 do {
-                    let data = try await ImageGenerator.illustration(idea: brief)
+                    let data = try await ImageGenerator.illustration(idea: brief, fresh: again)
                     // Its subject's shape and the picture itself made ready away from the main thread first: done there
                     // as it arrived, decoding it whole twice held the screen still for 50 ms (measured 2026-12-16).
                     let trace = await Self.prepare(data, for: id)
@@ -65,6 +69,7 @@ final class Illustrator {
                     word.imageData = data
                     if rewrites > 0 { keep(brief, for: word) }
                     try? context.save()
+                    Reconnection.shared.worked()
                     arrived(id, picture: data, trace: trace)
                     return
                 } catch let refusal as ImageGenerator.Refusal where rewrites < 2 {
@@ -81,7 +86,7 @@ final class Illustrator {
                         stop(id, brief: rewrites > 0 ? brief : nil, in: context, after: error)
                         return
                     }
-                } catch where retries < 2 && Self.worthAskingAgain(error) {
+                } catch where retries < 2 && error.isPassing {
                     retries += 1
                     await Self.untilActive()
                     try? await Task.sleep(for: .seconds(5 * retries))
@@ -94,15 +99,6 @@ final class Illustrator {
                 }
             }
         }
-    }
-
-    /// Whether a request failed for want of a connection (the app was left, the network dropped) or because the
-    /// service was busy, rather than being turned down: worth asking again.
-    private static func worthAskingAgain(_ error: Error) -> Bool {
-        if error is ImageGenerator.Busy { return true }
-        guard let error = error as? URLError else { return false }
-        return [.networkConnectionLost, .notConnectedToInternet, .timedOut, .cannotConnectToHost, .cannotFindHost,
-                .dnsLookupFailed, .dataNotAllowed, .backgroundSessionWasDisconnected].contains(error.code)
     }
 
     /// Returns once the app is in front again.
@@ -159,6 +155,9 @@ final class Illustrator {
         if word.imageData != nil {
             ideas[id] = nil
             startedAt[id] = nil
+        } else if error.isPassing {
+            cutOff.insert(id)
+            Reconnection.shared.failed()
         }
     }
 

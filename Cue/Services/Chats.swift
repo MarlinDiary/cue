@@ -17,6 +17,12 @@ nonisolated struct Chat: Codable {
         /// What a word's conversation can keep on the word's page from this answer and its question, once the answer is
         /// written, if it is worth keeping (`NoteClient`).
         var note: WordNote?
+        /// An answer still being written, or that was cut off before its end (the connection lost, the app closed): the
+        /// question it answers can be asked again (`Chats.retry`). Nil for one written, or stopped by the user.
+        var unfinished: Bool?
+
+        /// An answer nothing has come of yet: never kept.
+        var isBlank: Bool { role == .assistant && text.isEmpty && deck == nil }
     }
 
     /// Some of the wall's cards AI chose and handed over as a deck, when asked for words to go over (user, 2026-10-18:
@@ -43,7 +49,8 @@ nonisolated struct Chat: Codable {
 /// The conversations, one per place: "wall" for the wall's, and a word's id for that word's. They are kept in the
 /// store with the words (`Conversation`), and so in iCloud with them (user, 2026-10-08: "做 iCloud 同步吧"); they were
 /// files of their own in Application Support/Chats, moved in once. An answer streams into its conversation as AI
-/// writes it, kept here meanwhile and stored as it starts and as it ends, and goes on if the conversation is closed.
+/// writes it, kept here meanwhile and stored as it ends, or as the app is left, and goes on if the conversation is
+/// closed. One cut off keeps what had come of it, and its question can be asked again.
 @Observable
 final class Chats {
     static let shared = Chats()
@@ -61,6 +68,8 @@ final class Chats {
     /// Conversations with an answer being written, and why the last answer didn't come, if it didn't.
     private(set) var answering: Set<String> = []
     private(set) var failures: [String: String] = [:]
+    /// How many points a question the server turned down for want of them takes, by conversation.
+    @ObservationIgnored private var needs: [String: Double] = [:]
     /// When the words each answer offers came, for those that came since the app started: they come in under it then.
     private(set) var offeredAt: [Chat.Message.ID: Date] = [:]
     /// When each answer's deck came, for those that came since the app started: it comes in under the answer then.
@@ -87,6 +96,22 @@ final class Chats {
     }
 
     func messages(in key: String) -> [Chat.Message] { loaded[key]?.messages ?? [] }
+
+    /// Whether the conversation has been read from the store since the app started (`open`): until then it can't be told
+    /// whether there is anything in it.
+    func isOpen(_ key: String) -> Bool { loaded[key] != nil }
+
+    /// The points the app asks for before a question goes: what one takes at the least, or, one having been turned down for
+    /// want of them, what that one takes, so that asking it again leads to buying them.
+    func points(in key: String) -> Double { needs[key] ?? Points.question }
+
+    /// The question the conversation ends with when it has no answer, or only the beginning of one, and none is being
+    /// written: the connection was lost, or the app was closed. It can be asked again (`retry`).
+    func unanswered(in key: String) -> Chat.Message? {
+        guard !answering.contains(key), let messages = loaded[key]?.messages, let last = messages.last else { return nil }
+        if last.role == .user { return last }
+        return last.unfinished == true ? messages.last { $0.role == .user } : nil
+    }
 
     /// Starts keeping the conversations in `context`, moving in any still kept as files.
     func attach(_ context: ModelContext) {
@@ -115,8 +140,12 @@ final class Chats {
         let seeded = UserDefaults.standard.integer(forKey: "seedChat")
         if seeded > 0, key == Self.wall { chat.messages = Self.seed(seeded) + chat.messages }
         #endif
-        loaded[key] = chat
         known[key] = Set(chat.messages.map(\.id))
+        // Kept by an earlier version as an answer began, and never written: it showed as one on its way for good.
+        chat.messages.removeAll(where: \.isBlank)
+        loaded[key] = chat
+        // Why an answer didn't come goes once there is one, from another device.
+        if unanswered(in: key) == nil { failures[key] = nil }
     }
 
     /// Asks `text` in the conversation, AI answering with what it knows of the wall or the word, `context`, perhaps with
@@ -127,25 +156,54 @@ final class Chats {
     func send(_ text: String, in key: String, context: ChatContext, saved: [(text: String, id: UUID)] = [],
               about headword: String? = nil) -> Chat.Message.ID? {
         open(key)
-        guard !answering.contains(key), var chat = loaded[key] else { return nil }
+        guard !answering.contains(key), loaded[key] != nil else { return nil }
         let question = Chat.Message(role: .user, text: text)
-        chat.messages.append(question)
+        loaded[key]?.messages.append(question)
+        known[key, default: []].insert(question.id)
+        answer(question, in: key, context: context, saved: saved, about: headword)
+        return question.id
+    }
+
+    /// Asks the conversation's last question again, its answer not having come or having been cut off: what came of it
+    /// makes way for the new one. Returns the question, or nil if there is none to ask again.
+    @discardableResult
+    func retry(in key: String, context: ChatContext, saved: [(text: String, id: UUID)] = [],
+               about headword: String? = nil) -> Chat.Message.ID? {
+        guard let question = unanswered(in: key) else { return nil }
+        if loaded[key]?.messages.last?.role == .assistant { loaded[key]?.messages.removeLast() }
+        answer(question, in: key, context: context, saved: saved, about: headword)
+        return question.id
+    }
+
+    /// Has AI answer `question`, which the conversation ends with.
+    private func answer(_ question: Chat.Message, in key: String, context: ChatContext,
+                        saved: [(text: String, id: UUID)], about headword: String?) {
+        guard var chat = loaded[key] else { return }
+        let text = question.text
         let history = Array(chat.messages.dropFirst(Self.forgotten(of: chat.messages.count)))
-        let answer = Chat.Message(role: .assistant, text: "")
+        let answer = Chat.Message(role: .assistant, text: "", unfinished: true)
         chat.messages.append(answer)
         loaded[key] = chat
-        known[key, default: []].formUnion([question.id, answer.id])
+        known[key, default: []].insert(answer.id)
         failures[key] = nil
+        needs[key] = nil
         answering.insert(key)
         save(key)
         tasks[key] = Task {
-            var written = false
+            // The answer goes on being written for a while if the user leaves the app.
+            let keepAlive = KeepAlive("Answering")
+            var written = false, cutOff = false
             defer {
+                keepAlive.end()
                 answering.remove(key)
                 tasks[key] = nil
-                // An answer that never began leaves nothing behind it.
-                if let last = loaded[key]?.messages.last, last.role == .assistant, last.text.isEmpty, last.deck == nil {
-                    loaded[key]?.messages.removeLast()
+                if let last = loaded[key]?.messages.indices.last, loaded[key]?.messages[last].id == answer.id {
+                    // An answer that never began leaves nothing behind it; one stopped by the user is as they want it.
+                    if loaded[key]?.messages[last].isBlank == true {
+                        loaded[key]?.messages.removeLast()
+                    } else if !cutOff {
+                        loaded[key]?.messages[last].unfinished = nil
+                    }
                 }
                 save(key)
                 if written {
@@ -191,10 +249,16 @@ final class Chats {
             } catch is CancellationError {
             } catch let error as URLError where error.code == .cancelled {
             } catch {
+                cutOff = true
                 failures[key] = error.localizedDescription
+                if case AIError.needsPoints(let points) = error { needs[key] = points }
             }
         }
-        return question.id
+    }
+
+    /// Stores what has come so far of the answers being written, as the app is left: it may be closed before they end.
+    func saveAnswering() {
+        for key in answering { save(key) }
     }
 
     /// Looks over an answer just written for a word worth keeping, and offers it under the answer: none, usually; two at
@@ -291,9 +355,9 @@ final class Chats {
         known[key] = nil
     }
 
-    /// Stores the conversation as it is here, with any messages kept for it that came from another device first: a
-    /// conversation begun here while the one in iCloud was still on its way (just after the app was installed again)
-    /// goes on from that one rather than taking its place. One with nothing in it isn't kept.
+    /// Stores the conversation as it is here, with any messages kept for it that came from another device where they
+    /// are there: a conversation begun here while the one in iCloud was still on its way (just after the app was
+    /// installed again) goes on from that one rather than taking its place. One with nothing in it isn't kept.
     private func save(_ key: String) {
         #if DEBUG
         if UserDefaults.standard.integer(forKey: "seedChat") > 0 { return }
@@ -306,13 +370,22 @@ final class Chats {
             return record
         }()
         let kept = record.data.flatMap { try? JSONDecoder().decode(Chat.self, from: $0) }?.messages ?? []
-        let foreign = kept.filter { !(known[key]?.contains($0.id) ?? false) }
-        if !foreign.isEmpty {
-            chat.messages = foreign + chat.messages
+        let ours = known[key] ?? []
+        if kept.contains(where: { !ours.contains($0.id) && !$0.isBlank }) {
+            // Each after the message it follows there.
+            var place = 0
+            for message in kept where !message.isBlank {
+                if let index = chat.messages.firstIndex(where: { $0.id == message.id }) {
+                    place = index + 1
+                } else if !ours.contains(message.id) {
+                    chat.messages.insert(message, at: place)
+                    place += 1
+                }
+            }
             loaded[key] = chat
-            known[key, default: []].formUnion(foreign.map(\.id))
+            known[key, default: []].formUnion(kept.map(\.id))
         }
-        record.data = try? JSONEncoder().encode(chat)
+        record.data = try? JSONEncoder().encode(Chat(messages: chat.messages.filter { !$0.isBlank }))
         record.updatedAt = .now
         try? context.save()
     }
@@ -397,8 +470,9 @@ nonisolated enum ChatClient {
 
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         try CueServer.check(response)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw OpenAIError.server(try await EventStream.errorMessage(in: bytes) ?? "AI didn’t answer.")
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            throw OpenAIError.refusal(status, try await EventStream.error(in: bytes), or: "AI didn’t answer.")
         }
         for try await line in bytes.lines {
             try Task.checkCancellation()
@@ -418,14 +492,19 @@ nonisolated enum ChatClient {
                 await onDeck(call, title, names)
             case "response.completed":
                 return
-            case "response.failed", "response.incomplete", "error":
-                let error = (event["response"] as? [String: Any])?["error"] as? [String: Any]
-                let message = error?["message"] as? String ?? event["message"] as? String
-                throw OpenAIError.server(message ?? "AI didn’t answer.")
+            case "response.incomplete":
+                // Longer than an answer may be, or than the points left pay for.
+                throw OpenAIError.server("AI stopped before the end.")
+            case "response.failed", "error":
+                throw OpenAIError.refusal(status, (event["response"] as? [String: Any])?["error"] as? [String: Any] ?? event,
+                                          or: "AI didn’t answer.")
             default:
                 _ = CueServer.note(event)
             }
         }
+        // Broken off before it was done, unless the user stopped it.
+        try Task.checkCancellation()
+        throw EventStream.brokenOff
     }
 }
 

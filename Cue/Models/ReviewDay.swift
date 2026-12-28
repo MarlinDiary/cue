@@ -7,7 +7,7 @@ import SwiftData
 /// have heard from each other; the larger count is the day's.
 @Model
 final class ReviewDay {
-    /// The day, as `yyyy-MM-dd` of the day review counts it for (review's day begins at 4 in the morning).
+    /// The day, as `yyyy-MM-dd` of the day review counts it for (`ReviewHistory.key`).
     var day: String = ""
     var remembered: Int = 0
     var goal: Int = 0

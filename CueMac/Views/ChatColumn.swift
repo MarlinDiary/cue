@@ -21,6 +21,9 @@ struct ChatColumn: View {
     @State private var adding = WallAdding()
     @FocusState private var focused: Bool
 
+    /// Its field, as `Dictation` knows the one listening.
+    private static let listener = "chat"
+
     private var key: String {
         switch topic {
         case .wall: Chats.wall
@@ -48,7 +51,8 @@ struct ChatColumn: View {
         let messages = chats.messages(in: key)
         VStack(spacing: 0) {
             if messages.isEmpty {
-                emptyConversation
+                // Only once it is known to be empty.
+                if chats.isOpen(key) { emptyConversation } else { Spacer() }
             } else {
                 ScrollViewReader { scroller in
                     ScrollView {
@@ -57,10 +61,18 @@ struct ChatColumn: View {
                                 row(message, isLast: message.id == messages.last?.id)
                                     .id(message.id)
                             }
-                            if let failure = chats.failures[key] {
-                                Label(failure, systemImage: "exclamationmark.triangle")
-                                    .foregroundStyle(.secondary)
-                                    .font(.callout)
+                            // An answer that didn't come, or was cut off: why, if it is known, and its question to
+                            // ask again.
+                            if chats.unanswered(in: key) != nil {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    if let failure = chats.failures[key] {
+                                        Text(failure)
+                                            .foregroundStyle(.secondary)
+                                            .font(.callout)
+                                    }
+                                    Button("Try Again", systemImage: "arrow.clockwise", action: askAgain)
+                                        .buttonStyle(.glass)
+                                }
                             }
                         }
                         .padding(.horizontal, 32)
@@ -86,19 +98,22 @@ struct ChatColumn: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
         .sheet(item: $gate) { gate in
-            AIGateSheet(gate: gate) { Task { await Points.shared.refresh() } }
+            AIGateSheet(gate: gate)
         }
-        .sheet(item: $adding.gate) { gate in
-            AIGateSheet(gate: gate) { Task { await Points.shared.refresh() } }
+        .sheet(item: $adding.gate, onDismiss: WallAdding.takeUpAll) { gate in
+            AIGateSheet(gate: gate)
         }
         .onAppear {
             chats.open(key)
             input = chats.drafts[key] ?? ""
             focused = true
         }
-        // The wall's conversation is kept while the window shows the other sides (`MainView`): back, it is opened
-        // and takes the typing again.
+        // Kept while the window shows the other sides (`MainView`): out of sight, it stops listening, which went on for
+        // as long as a recording may run and then asked what had been said (found 2026-12-22). Back, the wall's
+        // conversation is opened and takes the typing again.
         .onChange(of: window.mode) {
+            let shown = window.mode == (topicWord == nil ? .ai : .words)
+            if !shown, Dictation.shared.owner == Self.listener { Dictation.shared.cancel() }
             guard case .wall = topic else { return }
             if window.mode == .ai {
                 chats.open(key)
@@ -224,7 +239,7 @@ struct ChatColumn: View {
                     .buttonStyle(.plain)
                     .frame(width: 38, height: 38)
             } else {
-                DictationButton(owner: "chat", text: $input) { ask() }
+                DictationButton(owner: Self.listener, text: $input, onDictated: ask)
             }
         }
         .padding(.trailing, 4)
@@ -234,7 +249,7 @@ struct ChatColumn: View {
     private func ask() {
         let question = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !chats.answering.contains(key) else { return }
-        if let stop = AIGate.check(needing: Points.question) {
+        if let stop = AIGate.check(needing: chats.points(in: key)) {
             gate = stop
             return
         }
@@ -242,5 +257,15 @@ struct ChatColumn: View {
         chats.send(question, in: key, context: chatContext, saved: words.map { (text: $0.text, id: $0.id) },
                    about: topicWord?.text)
         focused = true
+    }
+
+    /// Asks the last question again.
+    private func askAgain() {
+        if let stop = AIGate.check(needing: chats.points(in: key)) {
+            gate = stop
+            return
+        }
+        chats.retry(in: key, context: chatContext, saved: words.map { (text: $0.text, id: $0.id) },
+                    about: topicWord?.text)
     }
 }

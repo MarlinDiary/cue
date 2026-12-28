@@ -100,10 +100,9 @@ final class ConnectorTools {
                         "description": "The cards' ids, from cue_list_words."],
             ], required: ["ids"], kind: .deletes),
         tool("cue_review_stats", "Review statistics", """
-            How review is going: today's remembered cards against the daily goal, cards due now, later today, \
-            tomorrow and within 7 days, cards never reviewed, how many were last reviewed on each of the last days, \
-            and the cards forgotten, hardest and least likely remembered now. Cue keeps only each card's latest \
-            review, so a day's count is the cards last seen that day.
+            How review is going: today's remembered cards against the daily goal, the streak of days whose goal was \
+            met, how many words were remembered on each of the last days, cards due now, tomorrow and \
+            within 7 days, cards never reviewed, and the cards forgotten, hardest and least likely remembered now.
             """, [
                 "days": ["type": "integer", "minimum": 1, "maximum": 60,
                          "description": "Days to count back (default 7)."],
@@ -211,7 +210,12 @@ final class ConnectorTools {
 
     struct Today: Encodable {
         var dailyGoal: Int
+        /// How many words the day asks for: the goal's, or as many as there are to review when that is fewer.
+        var wordsToday: Int
         var rememberedToday: Int
+        /// Of today's, those not remembered yet though they have come up.
+        var forgottenToday: Int
+        /// How far through the day's words it is, 1 once all are remembered.
         var progress: Double
         var dueNow: Int
         var dayStarted: String
@@ -231,7 +235,8 @@ final class ConnectorTools {
         let words = try allWords()
         let now = Date.now
         let midnight = Calendar.current.startOfDay(for: now)
-        let pool = words.filter { $0.entryData != nil && !$0.hiddenFromReview }
+        let today = ReviewPlan.today(of: ReviewQueue.pool(of: words, at: now), at: now)
+        let pool = ReviewQueue.pool(of: words, at: now).filter { !$0.hiddenFromReview }
         let dayStart = Recall.dayStart(at: now)
         let mode = AIAccess.mode
         if mode == .points, AIConsent.given { await Points.shared.refresh() }
@@ -245,11 +250,8 @@ final class ConnectorTools {
             beingDrawn: words.count { Illustrator.shared.isDrawing($0) },
             withoutPicture: words.count { $0.imageData == nil },
             hiddenFromReview: words.count(where: \.hiddenFromReview),
-            review: Today(dailyGoal: Recall.dailyGoal,
-                          rememberedToday: pool.count { word in
-                              word.recall.map { $0.reviewedAt >= dayStart && $0.forgotten != true } ?? false
-                          },
-                          progress: Self.rounded(Recall.todayProgress(pool.map(\.recall), at: now)),
+            review: Today(dailyGoal: today.goal, wordsToday: today.target, rememberedToday: today.remembered,
+                          forgottenToday: today.forgotten, progress: Self.progress(of: today),
                           dueNow: pool.count { Recall.isDue($0.recall, since: $0.createdAt, at: now) },
                           dayStarted: Self.stamp(dayStart)),
             ai: AI(mode: mode == .points ? "points" : "own_key", agreed: AIConsent.given,
@@ -343,7 +345,7 @@ final class ConnectorTools {
             id: word.id.uuidString, word: word.text, typed: typed(word),
             sentence: word.sentence.isEmpty ? nil : word.sentence, source: word.source.isEmpty ? nil : word.source,
             added: Self.stamp(word.createdAt), entry: entryState(word),
-            entryProblem: Lexicographer.shared.failure(for: word), picture: pictureState(word),
+            entryProblem: Lexicographer.shared.failure(for: word)?.message, picture: pictureState(word),
             hiddenFromReview: word.hiddenFromReview, review: review(of: word, at: .now), dictionary: word.entry,
             youAsked: word.notes.map { Kept(question: $0.question, answer: $0.answer) },
             askAIMessages: (try? chat(word.id.uuidString))?.messages.count ?? 0)
@@ -423,7 +425,8 @@ final class ConnectorTools {
             while Date.now < deadline {
                 let words = try allWords()
                 let pending = added.contains { item in
-                    guard let word = words.first(where: { $0.id == item.id }) else { return false }
+                    guard let word = words.first(where: { $0.id == item.id }),
+                          Lexicographer.shared.failure(for: word) == nil else { return false }
                     return word.entry == nil || Lexicographer.shared.isWriting(word)
                 }
                 if !pending { break }
@@ -442,6 +445,8 @@ final class ConnectorTools {
                                             meaning: existing?.entry?.summary)
                 continue
             }
+            if adding.turned.contains(item.id) { results[item.index].result = "turned into a card the wall had" }
+            results[item.index].why = Lexicographer.shared.failure(for: word)?.message
             results[item.index].word = word.awaitsHeadword ? nil : word.text
             results[item.index].meaning = word.entry?.summary
             results[item.index].entry = entryState(word)
@@ -467,27 +472,6 @@ final class ConnectorTools {
             "Not enough points left: the user buys more in Cue's Settings, or switches to their own OpenAI key there."
         case .key:
             "Cue on this Mac is set to use the user's own OpenAI key, and none is saved: they add it in Cue's Settings."
-        }
-    }
-
-    /// A new card whose headword turned out to be a card the wall has (`Lexicographer.merge`) is turned into that card
-    /// by whichever of the window and the lookup is up; with neither (Cue's window closed, as it is on the Mac mini
-    /// that serves Claude), by this, a moment later.
-    func takeLeftMerges() {
-        withObservationTracking {
-            _ = Lexicographer.shared.merge
-        } onChange: {
-            Task { @MainActor in Connector.shared.tools?.mergeChanged() }
-        }
-    }
-
-    private func mergeChanged() {
-        takeLeftMerges()
-        guard Lexicographer.shared.merge != nil else { return }
-        Task {
-            try? await Task.sleep(for: .seconds(1))
-            guard Lexicographer.shared.merge != nil, let words = try? allWords() else { return }
-            adding.takeMerge(words: words, in: context)
         }
     }
 
@@ -528,7 +512,7 @@ final class ConnectorTools {
             } else if let stop = AIGate.check(needing: Points.newWord) {
                 refused.append("rewrite: \(Self.explain(stop))")
             } else {
-                Lexicographer.shared.write(word, rewrite: true)
+                if word.entryData == nil { WallAdding.takeUp(word) } else { Lexicographer.shared.write(word, rewrite: true) }
                 done.append("its entry is being written again")
             }
         }
@@ -575,6 +559,8 @@ final class ConnectorTools {
             WallAdding.delete(word, in: context)
             results.append(Deleted(id: id, result: "deleted", word: text))
         }
+        // Still to be saved, they couldn't be: said so, rather than that they are gone.
+        if context.hasChanges { try context.save() }
         return try reply(results)
     }
 
@@ -582,15 +568,19 @@ final class ConnectorTools {
 
     struct Stats: Encodable {
         var dailyGoal: Int
+        var wordsToday: Int
         var rememberedToday: Int
+        var forgottenToday: Int
         var progress: Double
         var dayStarted: String
+        var streakDays: Int
+        var longestStreakDays: Int
         var cards: Int
         var inReview: Int
         var hiddenFromReview: Int
         var neverReviewed: Int
         var due: Due
-        var lastReviewedByDay: [Day]
+        var byDay: [Day]
         var forgottenNow: [Brief]
         var hardest: [Brief]
         var leastLikelyRemembered: [Brief]
@@ -599,15 +589,16 @@ final class ConnectorTools {
 
     struct Due: Encodable {
         var now: Int
-        var laterToday: Int
         var tomorrow: Int
+        /// In the seven days from tomorrow on.
         var withinAWeek: Int
     }
 
     struct Day: Encodable {
         var day: String
-        var cards: Int
         var remembered: Int
+        var goal: Int
+        var goalMet: Bool
         var forgotten: Int
     }
 
@@ -626,34 +617,31 @@ final class ConnectorTools {
         let now = Date.now
         let days = min(max(Self.integer(arguments["days"]) ?? 7, 1), 60)
         let limit = min(max(Self.integer(arguments["limit"]) ?? 10, 1), 50)
-        let pool = words.filter { $0.entryData != nil && !$0.hiddenFromReview }
+        let today = ReviewPlan.today(of: ReviewQueue.pool(of: words, at: now), at: now)
+        let pool = ReviewQueue.pool(of: words, at: now).filter { !$0.hiddenFromReview }
         let calendar = Calendar.current
         let dayStart = Recall.dayStart(at: now)
-        let tomorrow = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
-        let after = calendar.date(byAdding: .day, value: 2, to: dayStart) ?? tomorrow.addingTimeInterval(86_400)
-        let week = now.addingTimeInterval(7 * 86_400)
-        var due = Due(now: 0, laterToday: 0, tomorrow: 0, withinAWeek: 0)
+        var due = Due(now: 0, tomorrow: 0, withinAWeek: 0)
         for word in pool {
-            let state = word.recall
-            if Recall.isDue(state, since: word.createdAt, at: now) {
-                due.now += 1
-                continue
-            }
-            let when = Self.dueDate(state, since: word.createdAt)
-            if when < tomorrow { due.laterToday += 1 } else if when < after { due.tomorrow += 1 }
-            if when < week { due.withinAWeek += 1 }
+            let days = Self.daysUntilDue(word, at: now)
+            if days == 0 { due.now += 1 }
+            if days == 1 { due.tomorrow += 1 }
+            if (1...7).contains(days) { due.withinAWeek += 1 }
         }
         let reviewed = pool.compactMap { word in word.recall.map { (word, $0) } }
-        var byDay: [Day] = []
-        let label = DateFormatter()
-        label.dateFormat = "yyyy-MM-dd"
-        for back in 0..<days {
-            guard let start = calendar.date(byAdding: .day, value: -back, to: dayStart),
-                  let end = calendar.date(byAdding: .day, value: 1, to: start) else { continue }
-            let seen = reviewed.filter { $0.1.reviewedAt >= start && $0.1.reviewedAt < end }
-            byDay.append(Day(day: label.string(from: start), cards: seen.count,
-                             remembered: seen.count { $0.1.forgotten != true },
-                             forgotten: seen.count { $0.1.forgotten == true }))
+        // The days as review's calendar has them (`ReviewHistory`): counted from each word's latest review alone, a day
+        // had fewer the more of its words came up again.
+        let history = ReviewHistory.days(words: words, records: (try? context.fetch(FetchDescriptor<ReviewDay>())) ?? [])
+        let streak = ReviewHistory.streak(in: history, at: now)
+        let midday = ReviewHistory.date(of: ReviewHistory.key(for: now)) ?? now
+        let byDay = (0..<days).compactMap { back -> Day? in
+            guard let date = calendar.date(byAdding: .day, value: -back, to: midday) else { return nil }
+            let key = ReviewHistory.key(for: date)
+            let day = history[key]
+            return Day(day: key, remembered: day?.remembered ?? 0, goal: day?.goal ?? Recall.dailyGoal,
+                       goalMet: day?.met ?? false,
+                       forgotten: reviewed.count { $0.1.forgotten == true
+                           && ReviewHistory.key(for: $0.1.reviewedAt) == key })
         }
         func brief(_ word: Word) -> Brief {
             let state = word.recall
@@ -670,17 +658,24 @@ final class ConnectorTools {
             Recall.chance(of: $0.1, since: $0.0.createdAt, at: now) < Recall.chance(of: $1.1, since: $1.0.createdAt, at: now)
         }
         return try reply(Stats(
-            dailyGoal: Recall.dailyGoal,
-            rememberedToday: reviewed.count { $0.1.reviewedAt >= dayStart && $0.1.forgotten != true },
-            progress: Self.rounded(Recall.todayProgress(pool.map(\.recall), at: now)),
-            dayStarted: Self.stamp(dayStart), cards: words.count, inReview: pool.count,
+            dailyGoal: today.goal, wordsToday: today.target, rememberedToday: today.remembered,
+            forgottenToday: today.forgotten, progress: Self.progress(of: today),
+            dayStarted: Self.stamp(dayStart), streakDays: streak.current, longestStreakDays: streak.best,
+            cards: words.count, inReview: pool.count,
             hiddenFromReview: words.count(where: \.hiddenFromReview), neverReviewed: pool.count { $0.recall == nil },
-            due: due, lastReviewedByDay: byDay,
+            due: due, byDay: byDay,
             forgottenNow: forgotten.prefix(limit).map { brief($0.0) },
             hardest: hardest.prefix(limit).map { brief($0.0) },
             leastLikelyRemembered: weakest.prefix(limit).map { brief($0.0) },
-            note: "Review's day starts at 4 am. Cue keeps only each card's latest review, so a day counts the cards "
-                + "last seen that day. The daily goal is this Mac's setting."))
+            note: "Review's day ends at \(DayEnd.shared.hour):00, as set in Cue. A day's words are as many as the daily "
+                + "goal, the same all day: in turn two of those missed the last time or hardly held, the latest first, and "
+                + "one that is due and still in time, the longest overdue for its wait first; one in eight is one to start "
+                + "on, in turn the newest never reviewed and the one that has waited longest. Those forgotten come back "
+                + "until every one is remembered. "
+                + "A day's remembered is how many words "
+                + "were remembered that day, as Cue noted it, and its goal the one it had; its forgotten, the cards last "
+                + "seen that day and forgotten. "
+                + "The streak counts days in a row whose goal was met. The daily goal is this Mac's setting."))
     }
 
     // MARK: cue_sync_status
@@ -854,8 +849,8 @@ final class ConnectorTools {
 
     private func review(of word: Word, at now: Date) -> Review {
         let state = word.recall
-        let dueNow = Recall.isDue(state, since: word.createdAt, at: now)
-        return Review(due: dueNow ? "now" : Self.stamp(Self.dueDate(state, since: word.createdAt)),
+        let days = Self.daysUntilDue(word, at: now)
+        return Review(due: days == 0 ? "now" : Self.stamp(DayEnd.shared.start(days, daysAfter: now)),
                       recallChance: Self.rounded(Recall.chance(of: state, since: word.createdAt, at: now)),
                       lastReviewed: state.map { Self.stamp($0.reviewedAt) },
                       rememberedLastTime: state.map { $0.forgotten != true },
@@ -863,28 +858,15 @@ final class ConnectorTools {
                       difficulty: state.map { Self.rounded($0.difficulty) })
     }
 
-    /// When a card falls due: at once if forgotten; else when its chance of recall falls to `Recall.dueBelow`, which is
-    /// exactly its stability in days after it was last seen (FSRS defines stability so).
-    static func dueDate(_ state: Recall.State?, since saved: Date) -> Date {
-        guard let state else { return saved.addingTimeInterval(firstInterval) }
-        if state.forgotten == true { return state.reviewedAt }
-        return state.reviewedAt.addingTimeInterval(state.stability * 86_400)
+    /// The days until a card is due (`Recall.isDue`): none if it is now, one if it was added today.
+    private static func daysUntilDue(_ word: Word, at now: Date) -> Int {
+        guard !Recall.isDue(word.recall, since: word.createdAt, at: now) else { return 0 }
+        guard let state = word.recall else { return 1 }
+        return Recall.interval(of: state) - DayEnd.shared.days(from: state.reviewedAt, to: now)
     }
 
-    /// How long after it was added a card never reviewed falls due (FSRS's first stability), found from `Recall`.
-    private static let firstInterval: TimeInterval = {
-        let start = Date(timeIntervalSinceReferenceDate: 0)
-        var low = 0.0, high = 30.0 * 86_400
-        for _ in 0..<60 {
-            let middle = (low + high) / 2
-            if Recall.chance(of: nil, since: start, at: start.addingTimeInterval(middle)) < Recall.dueBelow {
-                high = middle
-            } else {
-                low = middle
-            }
-        }
-        return high
-    }()
+    /// How far through the day's words review is; past them, its ring goes round again, and this stays done.
+    private static func progress(of today: Recall.Today) -> Double { today.rounds > 0 ? 1 : rounded(today.progress) }
 
     private var storeURL: URL? { container.configurations.first?.url }
 

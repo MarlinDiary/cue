@@ -47,7 +47,7 @@ struct LookupEntry: View {
                     if let entry {
                         senses(entry)
                     } else if let failure = lexicographer.failure(for: word) {
-                        Text(failure)
+                        Text(failure.explanation)
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                             .padding(.top, 14)

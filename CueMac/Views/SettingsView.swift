@@ -1,12 +1,11 @@
 import Carbon.HIToolbox
 import SwiftUI
 
-/// Settings (⌘,): how the wall's cards are ordered, the daily goal, the shortcut that looks a word up from any app, and
-/// how the app reaches AI: with points, the same account as the phone's (`CueAccount`, kept in the user's iCloud
-/// Keychain), or with the user's own OpenAI API key.
+/// Settings (⌘,): how the wall's cards are ordered, the daily goal and when the day ends, the shortcut that looks a word
+/// up from any app, and how the app reaches AI: with points, the same account as the phone's (`CueAccount`, kept in the
+/// user's iCloud Keychain), or with the user's own OpenAI API key.
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var key = APIKeyStore.openAIKey ?? ""
     @State private var access = AIAccess.mode
     @AppStorage(WallOrder.storageKey) private var order: WallOrder = .newest
     @AppStorage(Recall.goalKey) private var goal = Recall.defaultGoal
@@ -22,6 +21,7 @@ struct SettingsView: View {
                         Text("\(goal) words").monospacedDigit()
                     }
                 }
+                DayEndPicker()
             }
             Section {
                 LabeledContent("Look Up a Word") {
@@ -43,18 +43,9 @@ struct SettingsView: View {
             }
             if access == .points {
                 PointsSection()
+                DeleteAccountSection()
             } else {
-                Section {
-                    SecureField("OpenAI API Key", text: $key, prompt: Text("sk-…"))
-                        .autocorrectionDisabled()
-                } footer: {
-                    Text("It’s kept in your iCloud Keychain, so your other devices have it too, and only sent to OpenAI.")
-                }
-                if !key.isEmpty {
-                    Section {
-                        Button("Remove Key", role: .destructive) { key = "" }
-                    }
-                }
+                KeySection()
             }
             if Connector.shared.state != .off {
                 Section {
@@ -68,7 +59,6 @@ struct SettingsView: View {
         .modifier(PointPurchases())
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
-        .onChange(of: key) { APIKeyStore.setOpenAIKey(key) }
         .onChange(of: access) { AIAccess.mode = access }
     }
 }

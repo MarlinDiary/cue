@@ -171,17 +171,21 @@ private struct WidgetPicture: View {
 /// widget to its margins, as the Fitness rings do theirs, its line as heavy for its size as review's.
 struct ReviewWidgetView: View {
     let progress: Double
+    var rounds = 0
 
     var body: some View {
-        ReviewRing(progress: progress, lineWidth: 15)
+        ReviewRing(progress: progress, rounds: rounds, lineWidth: 15)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
 /// Review's ring at any size: a green line round a faint green track from the top, as far as today has come; done, the
-/// system's bold check in its place, the shape review's ring runs on into (`DuoLine`, at 19/22 of the ring).
+/// system's bold check in its place, the shape review's ring runs on into (`DuoLine`, at 19/22 of the ring); and going
+/// round again, the ring anew with that check small in it, as review's has.
 struct ReviewRing: View {
     var progress: Double
+    /// How often it has closed today before (`Recall.Today.rounds`).
+    var rounds = 0
     var lineWidth: CGFloat
 
     var body: some View {
@@ -199,6 +203,11 @@ struct ReviewRing: View {
                         .trim(from: 0, to: max(progress, 0.001))
                         .rotation(.degrees(-90))
                         .stroke(.green, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    if rounds > 0 {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: side * 0.43, weight: .bold))
+                            .foregroundStyle(.green)
+                    }
                 }
             }
             .padding(lineWidth / 2)
@@ -209,15 +218,16 @@ struct ReviewRing: View {
 }
 
 /// Today's review on the Lock Screen: the system's own ring, filled as far as today has come, with review's symbol in
-/// it, and a check once it is done.
+/// it, and a check once it is done, which stays as the ring goes round again.
 struct ReviewGauge: View {
     let progress: Double
+    var rounds = 0
 
     var body: some View {
         Gauge(value: min(max(progress, 0), 1)) {
             EmptyView()
         } currentValueLabel: {
-            Image(systemName: progress >= 1 ? "checkmark" : "rectangle.stack")
+            Image(systemName: progress >= 1 || rounds > 0 ? "checkmark" : "rectangle.stack")
                 .font(.system(size: 18, weight: .semibold))
         }
         .gaugeStyle(.accessoryCircularCapacity)

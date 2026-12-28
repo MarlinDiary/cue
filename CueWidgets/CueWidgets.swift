@@ -13,14 +13,14 @@ struct CueWidgets: WidgetBundle {
 
 // MARK: - A word
 
-/// One word of the wall at a time, a new one every hour, the one most likely forgotten first.
+/// One word of the wall at a time, a new one every hour, as review deals them (`WidgetFeed`).
 struct WordWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "word", provider: WordTimeline()) { entry in
             WordWidgetEntry(entry: entry)
         }
         .configurationDisplayName("Word")
-        .description("A word from your wall, the one you’re most likely to forget, a new one every hour.")
+        .description("A word from your wall that’s up for review, a new one every hour.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -100,6 +100,8 @@ struct ReviewWidget: Widget {
 struct ReviewShown: TimelineEntry {
     let date: Date
     let progress: Double
+    /// How often the ring has closed today before the round it is on.
+    var rounds = 0
 }
 
 struct ReviewTimeline: TimelineProvider {
@@ -108,7 +110,8 @@ struct ReviewTimeline: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (ReviewShown) -> Void) {
-        completion(ReviewShown(date: .now, progress: WidgetSnapshot.read()?.progress(at: .now) ?? 0.6))
+        let stage = WidgetSnapshot.read()?.stage(at: .now)
+        completion(ReviewShown(date: .now, progress: stage?.progress ?? 0.6, rounds: stage?.rounds ?? 0))
     }
 
     /// Today's as it stands, then each next day's from its start; asked for again whenever the app has written it out
@@ -118,9 +121,11 @@ struct ReviewTimeline: TimelineProvider {
         guard let snapshot = WidgetSnapshot.read() else {
             return completion(Timeline(entries: [ReviewShown(date: now, progress: 0)], policy: .never))
         }
-        let later = snapshot.review.filter { $0.from > now }.map { ReviewShown(date: $0.from, progress: $0.progress) }
-        completion(Timeline(entries: [ReviewShown(date: now, progress: snapshot.progress(at: now))] + later,
-                            policy: .never))
+        func shown(_ stage: WidgetSnapshot.Stage, at date: Date) -> ReviewShown {
+            ReviewShown(date: date, progress: stage.progress, rounds: stage.rounds ?? 0)
+        }
+        let later = snapshot.review.filter { $0.from > now }.map { shown($0, at: $0.from) }
+        completion(Timeline(entries: [shown(snapshot.stage(at: now), at: now)] + later, policy: .never))
     }
 }
 
@@ -131,10 +136,10 @@ struct ReviewWidgetEntry: View {
     var body: some View {
         Group {
             if family == .accessoryCircular {
-                ReviewGauge(progress: entry.progress)
+                ReviewGauge(progress: entry.progress, rounds: entry.rounds)
                     .containerBackground(for: .widget) { Color.clear }
             } else {
-                ReviewWidgetView(progress: entry.progress)
+                ReviewWidgetView(progress: entry.progress, rounds: entry.rounds)
                     .containerBackground(for: .widget) { Color(.systemBackground) }
             }
         }

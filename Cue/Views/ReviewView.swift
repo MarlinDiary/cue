@@ -1,13 +1,14 @@
+import Combine
 import SwiftData
 import SwiftUI
 
-/// Review: the wall's cards one at a time, as many as the user likes, whenever they like, with no counts, no goal and no
-/// end (user, 2026-10-07: "每天可以无限刷…不要格外在意每天刷了多少个，他就是想起来了就刷着玩玩"). Which card comes next
-/// is the scheduler's (`Recall`): the word most likely forgotten now. A card asks with the English alone, to recall
-/// what it means, or for something the user didn't know how to say, with its meaning in Chinese, to recall the English
-/// (`Word.asksForEnglish`); a tap shows the answer where the card stands (`ReviewCard`). Swiping right says it was
-/// remembered and left that it wasn't, either way with the answer seen or not: a word not remembered comes back a few
-/// cards later. The cards are a squared deck: the next lies exactly under the one in play, so it shows only as that one
+/// Review: the wall's cards one at a time, as many as the user likes, whenever they like, with no counts and no end (user,
+/// 2026-10-07: "每天可以无限刷…不要格外在意每天刷了多少个，他就是想起来了就刷着玩玩"). First the words of the day, the same
+/// all day (`ReviewPlan`), each until it is remembered (`ReviewQueue`); and for whoever goes on, more of them. A card
+/// asks with the English alone, to recall what it means, or for something the user didn't know how to say, with its
+/// meaning in Chinese, to recall the English (`Word.asksForEnglish`); a tap shows the answer where the card stands
+/// (`ReviewCard`). Swiping right says it was remembered and left that it wasn't, either way with the answer seen or not.
+/// The cards are a squared deck: the next lies exactly under the one in play, so it shows only as that one
 /// is pulled aside; answered, the top card flies off the way it was thrown, and the next is already there, at once
 /// swipeable. Every card is opaque behind its glass, so nothing of one shows through another. The deck casts one
 /// shadow, its own, the same under every card at rest; a card casts one of its own only while it is off the deck.
@@ -29,10 +30,10 @@ import SwiftUI
 /// Every ✕ is at the top left ("左右叉叉都统一在左上角吧"); the menu at the top right leaves the word out of review from
 /// now on, when the card falls off the deck.
 ///
-/// A deck Ask AI handed over (`Chat.Deck`) is reviewed just the same, among its cards alone: endlessly, the card most
-/// likely forgotten next, every answer counted as review (user, 2026-10-18: "跟…最主要的复习卡片一样的，是处于一个无限刷
-/// 的状态的。但是有进度，建议直接复用"; it first ended once each card was remembered). Its ring is the share of its cards
-/// remembered today, so it starts where the day's review left them, and goes back as one is forgotten.
+/// A deck Ask AI handed over (`Chat.Deck`) is reviewed just the same, among its cards alone, all of them the day's, due or
+/// not: endlessly, every answer counted as review (user, 2026-10-18: "跟…最主要的复习卡片一样的，是处于一个无限刷的状态的。
+/// 但是有进度，建议直接复用"; it first ended once each card was remembered). Its ring is the share of its cards remembered
+/// today, so it starts where the day's review left them, and goes back as one is forgotten.
 struct ReviewView: View {
     /// The deck handed over that is reviewed, or none for review itself.
     var handed: Chat.Deck?
@@ -46,11 +47,11 @@ struct ReviewView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var queue = ReviewQueue()
-    /// The words that can come up, every one with an entry and not left out, read from the store once as review opens.
-    /// While review is open nothing more is read from the store, and answers are written to it only once the swiping
-    /// pauses (`writeWhenPaused`): saving each answer as it was given made the store fetch every word again, for review
-    /// and for the wall under it, 20–40 ms each time on the phone, which landed in the middle of the next swipe
-    /// whenever the user swiped quickly (measured 2026-10-07).
+    /// The words that can come up (`ReviewQueue.pool`), read from the store as review opens, and again as it is come back
+    /// to and as words come from iCloud (`refresh`). Never while cards are being swiped, and answers are written to the
+    /// store only once the swiping pauses (`writeWhenPaused`): saving each answer as it was given made the store fetch
+    /// every word again, for review and for the wall under it, 20–40 ms each time on the phone, which landed in the
+    /// middle of the next swipe whenever the user swiped quickly (measured 2026-10-07).
     @State private var pool: [Word] = []
     @State private var words: [UUID: Word] = [:]
     @State private var loaded = false
@@ -58,18 +59,19 @@ struct ReviewView: View {
     /// as answers are given, and written to the words answered since the last write (`unwritten`).
     @State private var states: [UUID: Recall.State] = [:]
     @State private var unwritten: Set<UUID> = []
-    /// Today's review so far, for the ring at the bottom left (`TodayRing`): measured as review opens and after each
-    /// answer (`measure`).
-    @State private var progress = 0.0
+    /// Reading the words again once the swiping pauses (`refreshWhenPaused`).
+    @State private var refreshing: Task<Void, Never>?
+    /// How the day stands, for the ring at the bottom left (`TodayRing`): measured as review opens and after each answer
+    /// (`measure`).
+    @State private var today = Recall.Today(goal: Recall.defaultGoal)
     /// The words to remember each day, set from the ring (`DailyGoalSheet`).
     @AppStorage(Recall.goalKey) private var dailyGoal = Recall.defaultGoal
     @State private var settingGoal = false
     /// The days in a row with the goal met (`ReviewHistory`), for the flame at the top; and its calendar, open.
     @State private var streak = 0
     @State private var showingStreak = false
-    /// The day's review done: confetti over the screen (`Celebration`) since when, once a day.
-    @State private var celebrating: Date?
-    @AppStorage("celebratedDay") private var celebratedDay = 0.0
+    /// The day's goal reached, and again (`Recall.celebrates`): confetti over the screen (`Celebration`), each since when.
+    @State private var celebrations: [Date] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Answers given, to tell when the swiping has paused.
     @State private var answers = 0
@@ -91,10 +93,10 @@ struct ReviewView: View {
     @State private var touches = 0
     @State private var opening = false
     /// By card: where it is, pulled or thrown aside; how far it has clicked on past the point where letting go
-    /// answers; whether it shows its answer; and whether its example, in place of its picture, and since when.
+    /// answers; since when it shows its answer; and whether its example, in place of its picture, and since when.
     @State private var offsets: [Int: CGSize] = [:]
     @State private var detents: [Int: CGFloat] = [:]
-    @State private var revealed: Set<Int> = []
+    @State private var revealed: [Int: Date] = [:]
     @State private var swaps: [Int: ExampleSwap] = [:]
     /// The one tap under the finger per card, as it is answered, and how hard: as hard as the throw.
     @State private var throwCount = 0
@@ -105,8 +107,15 @@ struct ReviewView: View {
     @Namespace private var zoom
     /// Where the bottom of the screen is: how far a card falls to be off it.
     @State private var screenBottom: CGFloat = 0
+    #if DEBUG
+    /// The user's own words to say aloud (`SayView`), open over review.
+    @State private var saying = false
+    #endif
 
     @Environment(\.verticalBar) private var verticalBar
+    @Environment(\.columnEdge) private var columnEdge
+    @Environment(\.addInColumn) private var addInColumn
+    @Environment(\.horizontalSizeClass) private var widthClass
     /// As a tab (iPhone Duo): nothing to close, and the ring in the bar with its menu, the tabs being at the foot.
     @Environment(\.asTab) private var asTab
     @Environment(\.addWord) private var addWord
@@ -120,8 +129,20 @@ struct ReviewView: View {
     private static let hintHeight: CGFloat = 40
     private static let hintGap: CGFloat = 24
     private static var hintRoom: CGFloat { hintGap + hintHeight }
+    /// What is kept under the card, and above it: the hint's room, and the ring's under it where that is in the corner.
+    /// Only the smallest iPhone is too short for both as it is: its hint had the ring over its first word (found
+    /// 2026-12-25). On iPhone Duo's inner screen the ring is far out at the side.
+    private var room: CGFloat {
+        let ringBelow = !verticalBar && !asTab && widthClass != .regular
+        return Self.hintRoom + (ringBelow ? 8 + WallMetrics.barHeight + WallMetrics.barInset : 0)
+    }
     /// The card's width on the widest iPhone, 440 pt less its margins.
     private static let largestCard: CGFloat = 392
+    /// What the card's glass makes of its opaque back, in the light and in the dark, as measured on the screen.
+    private static let face = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 32 / 255, alpha: 1)
+            : UIColor(red: 250 / 255, green: 250 / 255, blue: 1, alpha: 1)
+    })
 
     /// How far the card in play has been pulled aside.
     private var pull: CGSize { top.flatMap { offsets[$0.serial] } ?? .zero }
@@ -139,7 +160,7 @@ struct ReviewView: View {
                 // kept above the card as the hint takes below it (user, 2026-10-31: "上下居中的时候不应该考虑什么'tap
                 // the card'这一行小字啊？它是应该直接居中才对啊"; centred together with the hint, the card stood 32 pt
                 // above the middle).
-                Spacer(minLength: Self.hintRoom)
+                Spacer(minLength: room)
                 ZStack {
                     // The deck's shadow, under everything and always the same, whatever cards come and go above it,
                     // until there are none.
@@ -153,6 +174,8 @@ struct ReviewView: View {
                         }
                     }
                 }
+                // The card itself, not the room it has: on the shortest screens it is narrower than that.
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { deck = $0 }
                 // No larger than the largest iPhone has it: on iPhone Duo's inner screen it was as tall as the screen
                 // let it be, the hint pressed against the bottom.
                 .frame(maxWidth: Self.largestCard)
@@ -166,16 +189,17 @@ struct ReviewView: View {
                         .padding(.horizontal, -24)
                         .alignmentGuide(.bottom) { $0[.top] - Self.hintGap }
                 }
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { deck = $0 }
-                .padding(.leading, 24)
-                .padding(.trailing, verticalBar ? WallMetrics.towardColumn : 24)
+                .padding(.leading, columnEdge == .leading ? WallMetrics.towardColumn : 24)
+                .padding(.trailing, columnEdge == .trailing ? WallMetrics.towardColumn : 24)
                 .zIndex(1)
-                Spacer(minLength: Self.hintRoom)
+                Spacer(minLength: room)
             }
             .frame(maxWidth: .infinity)
             // In the middle of the screen itself: the bar at the top is only its two buttons, floating, and below it
-            // the card stood 40 pt low on a phone.
-            .ignoresSafeArea(.container, edges: .vertical)
+            // the card stood 40 pt low on a phone. Under a keyboard too: nothing is typed here, so one that comes over it
+            // was called up in another window of the app, on an iPad, and made way for, it left the card no room at all
+            // (found 2026-12-27).
+            .ignoresSafeArea(edges: .vertical)
             .overlay {
                 // Where the wall's Review button is, in the same glass, so review opens on what was tapped.
                 if loaded && !empty && !verticalBar && !asTab {
@@ -195,8 +219,8 @@ struct ReviewView: View {
                         // Down the middle of the column, as the system sets its buttons and the status bar there.
                         let size = UIWindow.shown?.bounds.size ?? .zero
                         let origin = proxy.frame(in: .global).origin
-                        let x = layoutDirection == .leftToRight ? size.width - WallMetrics.columnMiddle
-                            : WallMetrics.columnMiddle
+                        let onLeft = (columnEdge == .leading) == (layoutDirection == .leftToRight)
+                        let x = onLeft ? WallMetrics.columnMiddle : size.width - WallMetrics.columnMiddle
                         ring
                             .position(x: x - origin.x,
                                       y: size.height - WallMetrics.barInset - WallMetrics.barHeight / 2 - origin.y)
@@ -228,31 +252,42 @@ struct ReviewView: View {
                 if top != nil {
                     ToolbarItem(placement: .topBarTrailing) { menu }
                 }
-                // The streak, a flame and the days in a row, opening its calendar (`StreakSheet`); not over a deck.
+                // The streak, a flame, coloured only while one runs, opening its calendar (`StreakSheet`; user, 2026-12-16:
+                // "是不是加一个 Streak 的这个图标，然后点到那个图标上之后的话，有一个日历的弹窗"). How many days, only in there:
+                // beside so small a symbol, the number crowded the bar (user, 2026-12-25: "这个一二三四在这个缩略的图标上面
+                // 应该不要写吧，不然是不是会太乱了"). Not over a deck.
                 if handed == nil, loaded {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button { showingStreak = true } label: { StreakLabel(streak: streak, showsDays: !verticalBar) }
+                        Button("Streak", systemImage: streak > 0 ? "flame.fill" : "flame") { showingStreak = true }
+                            // Bars draw their symbols in their own colour, the flame's orange only from the button.
+                            .tint(streak > 0 ? .orange : nil)
+                            .popover(isPresented: $showingStreak) { StreakSheet().inPopover() }
+                            .accessibilityValue("\(streak) days")
                     }
                 }
-                // As a tab: in the column with its menu, the tabs being at its foot. The column takes only buttons
-                // with a symbol (the ring of our own went into a bar across the top), so it is the system's circle,
-                // drawn as far round as today has come, and its check once done; it sets the goal, as the ring does.
-                if let addWord {
+                if addInColumn, let addWord {
                     ToolbarItem(placement: .bottomBar) { AddWordButton(action: addWord) }
                 }
+                // As a tab: next to its menu, where a corner is taken by the tabs. The column takes only buttons with a
+                // symbol (the ring of our own went into a bar across the top), so it is the system's circle, drawn as far
+                // round as today has come, its check once done, and going round again the one with a check in it
+                // (`TodayRing`); it sets the goal, as the ring does.
                 if asTab, loaded, !empty {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { settingGoal = true } label: {
                             Label {
                                 Text("Today’s Review")
                             } icon: {
-                                Image(systemName: progress >= 1 ? "checkmark" : "circle",
-                                      variableValue: progress >= 1 ? nil : max(progress, 0.02))
+                                Image(systemName: today.progress >= 1 ? "checkmark"
+                                        : today.rounds > 0 ? "checkmark.circle" : "circle",
+                                      variableValue: today.progress >= 1 ? nil : max(today.progress, 0.02))
                                     .symbolVariableValueMode(.draw)
                                     .contentTransition(.symbolEffect(.replace))
                             }
                         }
                         .tint(.green)
+                        .popover(isPresented: $settingGoal) { DailyGoalSheet().inPopover() }
+                        .accessibilityValue(TodayRing.spoken(progress: today.progress, rounds: today.rounds))
                         .accessibilityHint("Sets the daily goal")
                     }
                 }
@@ -261,21 +296,33 @@ struct ReviewView: View {
             .navigationTitle(handed?.title ?? "")
             .navigationBarTitleDisplayMode(.inline)
         }
-        .sheet(isPresented: $settingGoal) { DailyGoalSheet() }
-        .sheet(isPresented: $showingStreak) { StreakSheet() }
+        // iPhone Duo opened or closed, what was out of a button goes in: the button is another one then, and a calendar
+        // left to it came out by itself the next time the phone was opened, at the far side of the screen (2026-12-25).
+        .onChange(of: verticalBar) {
+            showingStreak = false
+            settingGoal = false
+        }
+        // From the ring in the corner; as a tab, out of the one among its bar's buttons.
+        .sheet(isPresented: asTab ? .constant(false) : $settingGoal) { DailyGoalSheet() }
         .overlay { celebration }
         .onChange(of: dailyGoal) { measure() }
+        // The day ends while review is open: a new one's ring.
+        .onChange(of: DayEnd.shared.today) { refresh() }
         // The word's page, zoomed out of the card and closed back into it: the page alone, to read.
         .fullScreenCover(item: $opened) { card in
             if let word = words[card.word] {
                 NavigationStack {
                     WordPager(word: word, onClose: { opened = nil })
                 }
+                .modifier(ReadsVerticalBar())
                 .navigationTransition(.zoom(sourceID: card.serial, in: zoom))
                 // Closed with ✕ alone: the zoom's own swipe from the edge closed it too ("它不是一个左滑的逻辑").
                 .interactiveDismissDisabled()
             }
         }
+        #if DEBUG
+        .fullScreenCover(isPresented: $saying) { SayView().modifier(ReadsVerticalBar()) }
+        #endif
         // A card coming to answer clicks on a little, and back as it no longer would.
         .onChange(of: armed) { _, isArmed in
             guard let held, held == top?.serial else { return }
@@ -288,7 +335,13 @@ struct ReviewView: View {
         // 振动效果么？"): without it the half second held felt like nothing happening.
         .sensoryFeedback(.impact(weight: .medium), trigger: opened) { old, new in old == nil && new != nil }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { write() }
+            // Come back to: what was added, deleted or reviewed on another device meanwhile, and a new day's ring.
+            if phase == .active { refresh() } else { write() }
+        }
+        .onChange(of: CloudSync.shared.imports) { refreshWhenPaused() }
+        // A word deleted on this device while review is open goes from it at once.
+        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: DispatchQueue.main)) { _ in
+            if words.values.contains(where: \.isGone) { refresh() }
         }
         // A touch the system took away (a call, Control Center) ends with no gesture ending: the card held goes back
         // onto the deck. Looked at a moment later, once a gesture that did end has been dealt with.
@@ -302,17 +355,10 @@ struct ReviewView: View {
             }
         }
         .onAppear {
-            guard !loaded else { return }
-            let all = (try? context.fetch(FetchDescriptor<Word>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
-            if let handed {
-                // Its cards still on the wall, whether or not they are left out of review.
-                let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                pool = handed.words.compactMap { byID[$0] }.filter { $0.entryData != nil }
-            } else {
-                pool = all.filter { $0.entryData != nil && !$0.hiddenFromReview }
-            }
-            words = Dictionary(pool.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            states = words.compactMapValues(\.recall)
+            // As a tab, come back to from the others (`asTab`): the wall may have changed since. Until 2026-12-22 the
+            // words stayed as they were when review was first opened: one deleted still came up, and one added never did.
+            guard !loaded else { return refresh() }
+            read()
             measure()
             measureStreak()
             loaded = true
@@ -327,7 +373,7 @@ struct ReviewView: View {
                 Task {
                     for _ in 0..<3 {
                         try? await Task.sleep(for: .seconds(1.2))
-                        celebrating = .now
+                        celebrations.append(.now)
                         try? await Task.sleep(for: .seconds(Celebration.length))
                     }
                 }
@@ -335,6 +381,8 @@ struct ReviewView: View {
             // `-openStreak YES`: the streak's calendar, open; `-streakDays <n>` notes that many days met, ending
             // yesterday, in an in-memory way only (nothing saved), to see a running streak.
             if UserDefaults.standard.bool(forKey: "openStreak") { showingStreak = true }
+            // `-openReview YES -openSay YES`: the words to say aloud, over review.
+            if UserDefaults.standard.bool(forKey: "openSay") { saying = SayDeck.isHere }
             if UserDefaults.standard.integer(forKey: "streakDays") > 0 { streak = UserDefaults.standard.integer(forKey: "streakDays") }
             // `-openReview YES -reviewWord <word>` starts review on that word.
             if let text = UserDefaults.standard.string(forKey: "reviewWord"),
@@ -352,10 +400,11 @@ struct ReviewView: View {
                 return
             }
             #endif
-            top = queue.next(among: pool, states: states, at: .now)
+            top = deal()
             dealUnder()
         }
         .onDisappear {
+            refreshing?.cancel()
             write()
             #if DEBUG
             FrameLog.shared.stop()
@@ -373,13 +422,17 @@ struct ReviewView: View {
         let scale = lifted ? 1.03 : 1
         let detent = detents[card.serial] ?? 0
         // Moved, turned and scaled as a picture of itself only, out of layout's sight: a drag changes nothing on it.
-        return ReviewCard(word: word, revealed: revealed.contains(card.serial), swap: swaps[card.serial])
+        return ReviewCard(word: word, revealed: revealed[card.serial] != nil, swap: swaps[card.serial])
+            // Its opaque back once more, inside what the page zooms out of: that has its own colour behind the glass, at
+            // rest too, and the glass is as light as what is behind it (on the wall's white the card was whiter than the
+            // deck's).
+            .background(CardShape().fill(Color(.systemGroupedBackground)))
             // What its word's page zooms out of, and closes back into, in the card's own shape and colour, as on the
-            // wall: the colour of its opaque back, which the source keeps at rest too (the wall's white made the card
-            // whiter than the deck's).
+            // wall. A page wider than the card, as on iPhone Duo's inner screen, shows that colour beside it on its way
+            // back: in the screen's grey, the card had a slab standing out from under it (found 2026-12-25).
             .matchedTransitionSource(id: card.serial, in: zoom) { source in
                 source
-                    .background(Color(.systemGroupedBackground))
+                    .background(Self.face)
                     .clipShape(RoundedRectangle(cornerRadius: deck.width * CardMetrics.radiusRatio, style: .continuous))
             }
             // Opaque behind its glass, so it looks as it does over the bare screen while hiding whatever card is under
@@ -414,8 +467,16 @@ struct ReviewView: View {
         // 卡片怎么用的文字说明怎么没有").
         Text("Tap the card to see the answer. Swipe right if you knew it, left if you didn’t.")
             .font(.footnote)
-            .foregroundStyle(.tertiary)
+            // In the lighter grey of a placeholder it could hardly be read (1.7:1 on this ground, 2026-12-22).
+            .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
+            // On one line where the screen has the room (iPhone Duo's inner screen): broken in two there, it left
+            // "it, left if you didn't." by itself on the home indicator.
+            .lineLimit(widthClass == .regular ? 1 : 2)
+            // With larger text it is drawn as large as its room allows: cut short instead, it read "Tap the card to see
+            // the answer. Sw…" on iPhone Duo's cover (found 2026-12-25).
+            .minimumScaleFactor(0.3)
+            .frame(width: widthClass == .regular ? WallMetrics.readableWidth : nil)
             .padding(.horizontal, 48)
     }
 
@@ -423,7 +484,7 @@ struct ReviewView: View {
     /// goal 的设置页面给呼出来"); a deck's, its share of its cards, only shows.
     private var ring: some View {
         Button { settingGoal = true } label: {
-            TodayRing(progress: progress, interactive: handed == nil)
+            TodayRing(progress: today.progress, rounds: today.rounds, interactive: handed == nil)
         }
         .buttonStyle(.plain)
         .allowsHitTesting(handed == nil)
@@ -431,16 +492,9 @@ struct ReviewView: View {
     }
 
     /// Confetti over everything, the bars too.
-    @ViewBuilder
     private var celebration: some View {
-        if let celebrating {
-            Celebration(start: celebrating)
-                .ignoresSafeArea()
-                .task(id: celebrating) {
-                    // Over once its last piece has gone, however late working out the fall let it begin.
-                    try? await Task.sleep(for: .seconds(celebrating.timeIntervalSinceNow + Celebration.length + 1))
-                    if !Task.isCancelled { self.celebrating = nil }
-                }
+        ForEach(celebrations, id: \.self) { start in
+            Celebration(start: start) { celebrations.removeAll { $0 == start } }
         }
     }
 
@@ -451,6 +505,13 @@ struct ReviewView: View {
             Button("Don’t Show Again", systemImage: "eye.slash") {
                 if let top { leaveOut(top) }
             }
+            #if DEBUG
+            if SayDeck.isHere {
+                Section {
+                    Button("Pronunciation", systemImage: "waveform") { saying = true }
+                }
+            }
+            #endif
         }
     }
 
@@ -521,9 +582,9 @@ struct ReviewView: View {
     /// used to ask again.
     private func reveal() {
         guard let top, let word = words[top.word] else { return }
-        if !revealed.contains(top.serial) {
+        if revealed[top.serial] == nil {
             // The words asked with move into their place on a spring with the faintest settle.
-            withAnimation(.spring(duration: 0.5, bounce: 0.12).speed(Self.pace)) { _ = revealed.insert(top.serial) }
+            withAnimation(.spring(duration: 0.5, bounce: 0.12).speed(Self.pace)) { revealed[top.serial] = .now }
             read(word)
         } else if word.exampleLines != nil {
             swaps[top.serial] = (swaps[top.serial] ?? ExampleSwap()).turned(at: .now)
@@ -534,26 +595,19 @@ struct ReviewView: View {
     /// shown used to spring back and show it, read aloud: the user took it for the swipe failing, or for a tap.)
     private func answer(remembered: Bool, velocity: CGSize) {
         guard let card = top, let word = words[card.word] else { return }
-        // Kept here, and written to the word once the swiping pauses. A word forgotten today, back a few cards later or
-        // in a later review, is practice: its forgetting was counted then, and remembering it now only pays it off.
-        let state = states[word.id]
+        // Kept here, and written to the word once the swiping pauses.
         let now = Date.now
-        let owedToday = state.map { $0.forgotten == true && $0.reviewedAt >= Recall.dayStart(at: now) } ?? false
-        if card.comeback || owedToday {
-            if remembered, state?.forgotten == true {
-                states[word.id]?.forgotten = false
-                unwritten.insert(word.id)
-            }
-        } else {
-            states[word.id] = Recall.reviewed(state, remembered: remembered, at: now)
-            unwritten.insert(word.id)
-        }
+        states[word.id] = Recall.reviewed(states[word.id], remembered: remembered, at: now)
+        unwritten.insert(word.id)
         answers += 1
-        let before = progress
+        let before = today
         measure()
-        if handed == nil, before < 1, progress >= 1 { celebrate() }
+        if handed == nil, !reduceMotion, Recall.celebrates(from: before, to: today, at: now) {
+            // As the ring's line comes round into the check. Its first pieces fall into view a quarter of a second after
+            // the burst; the fall is worked out meanwhile.
+            celebrations.append(now.addingTimeInterval(0.35))
+        }
         writeWhenPaused()
-        if !remembered { queue.forgot(word.id, among: pool.count) }
         #if DEBUG
         FrameLog.shared.mark("t")
         #endif
@@ -590,7 +644,7 @@ struct ReviewView: View {
             leaving.removeAll { $0.serial == card.serial }
             offsets[card.serial] = nil
             detents[card.serial] = nil
-            revealed.remove(card.serial)
+            revealed[card.serial] = nil
             swaps[card.serial] = nil
             dealUnder()
         }
@@ -609,7 +663,7 @@ struct ReviewView: View {
     /// as an answer, and like a thrown card, it doesn't fade. The next card is already there under it, unless that was
     /// the same word, the only one left: another is dealt, or none.
     private func drop(_ card: ReviewQueue.Card, then gone: @escaping () -> Void) {
-        pool.removeAll { $0.id == card.word }
+        queue.leaveOut(card.word)
         measure()
         if under?.word == card.word { under = nil }
         let from = offsets[card.serial] ?? .zero
@@ -631,7 +685,7 @@ struct ReviewView: View {
             withAnimation(.smooth(duration: 0.3)) { leaving.removeAll { $0.serial == card.serial } }
             offsets[card.serial] = nil
             detents[card.serial] = nil
-            revealed.remove(card.serial)
+            revealed[card.serial] = nil
             swaps[card.serial] = nil
             dealUnder()
             gone()
@@ -642,39 +696,36 @@ struct ReviewView: View {
     /// thrown card is off the screen, or as the card in play is picked up, if that comes first: dealt as the thrown
     /// card flew, making it cost the flight two or three frames.
     private func advance() {
-        let next = under ?? queue.next(among: pool, states: states, at: .now)
+        let next = under ?? deal()
         under = nil
         top = next
     }
 
     private func dealUnder() {
         guard top != nil, under == nil else { return }
-        under = queue.next(among: pool, states: states, at: .now)
+        under = deal()
     }
 
-    /// The day's review done with this answer: confetti as the ring's line comes round into the check, once a day,
-    /// however often the ring goes back and closes again; none with Reduce Motion on.
-    private func celebrate() {
-        let day = Recall.dayStart(at: .now).timeIntervalSinceReferenceDate
-        guard celebratedDay != day, !reduceMotion else { return }
-        celebratedDay = day
-        // Its first pieces fall into view a quarter of a second after the burst; the fall is worked out meanwhile.
-        celebrating = Date.now.addingTimeInterval(0.35)
-    }
-
-    /// Today's review so far (`Recall.todayProgress`); a deck's, the share of its cards remembered today.
-    private func measure() {
-        let now = Date.now
-        if handed != nil {
-            let start = Recall.dayStart(at: now)
-            let done = pool.filter { word in
-                states[word.id].map { $0.reviewedAt >= start && $0.forgotten != true } ?? false
-            }.count
-            progress = pool.isEmpty ? 1 : Double(done) / Double(pool.count)
-            return
+    /// The next card, of a word the wall still has: one may have been deleted on another device since the words were read.
+    private func deal() -> ReviewQueue.Card? {
+        while let card = queue.next(after: top?.word, states: states, goal: goal, at: .now) {
+            if words[card.word]?.isKept == true { return card }
+            leave(card.word)
         }
-        progress = Recall.todayProgress(pool.map { states[$0.id] }, goal: dailyGoal, at: now)
+        return nil
     }
+
+    /// The word comes up no more.
+    private func leave(_ word: UUID) {
+        pool.removeAll { $0.id == word }
+        queue.remove(word)
+    }
+
+    /// The words to remember today: the daily goal's, or a deck's every one.
+    private var goal: Int { handed == nil ? dailyGoal : .max }
+
+    /// How the day stands now.
+    private func measure() { today = queue.today(states: states, goal: goal, at: .now) }
 
     /// Writes the answers given to their words and saves them, once no answer has come for 2 s and no card is held or
     /// moving; and as review closes, or the app leaves the screen.
@@ -687,19 +738,76 @@ struct ReviewView: View {
         }
     }
 
+    /// The words that can come up, and how firmly each is remembered, as the store has them now.
+    private func read() {
+        pool = ReviewQueue.pool(in: context, deck: handed)
+        words = Dictionary(pool.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        states = words.compactMapValues(\.recall)
+        queue.take(pool, states: states, handed: handed != nil, at: .now)
+    }
+
+    /// Takes in what the wall has become since the words were read: those added, deleted, left out or reviewed on another
+    /// device. The card in play and the one under it stay, unless their words have gone or were reviewed elsewhere
+    /// meanwhile, or the day they were dealt on has ended (`ReviewQueue.stands`).
+    private func refresh() {
+        guard loaded else { return }
+        guard held == nil, leaving.isEmpty, opened == nil else { return refreshWhenPaused() }
+        refreshing?.cancel()
+        write()
+        let before = states
+        read()
+        func stands(_ card: ReviewQueue.Card) -> Bool {
+            queue.stands(card, shown: revealed[card.serial], changed: states[card.word] != before[card.word], at: .now)
+        }
+        if let card = under, !stands(card) { under = nil }
+        if let card = top, !stands(card) {
+            revealed[card.serial] = nil
+            swaps[card.serial] = nil
+            top = nil
+        }
+        if top == nil { advance() }
+        dealUnder()
+        measure()
+        measureStreak()
+    }
+
+    /// `refresh`, once no answer has come for 2 s and no card is held, moving or open.
+    private func refreshWhenPaused() {
+        refreshing?.cancel()
+        refreshing = Task {
+            var given: Int
+            repeat {
+                given = answers
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+            } while answers != given || held != nil || !leaving.isEmpty || opened != nil
+            refresh()
+        }
+    }
+
     private func write() {
         let answered = !unwritten.isEmpty
-        for id in unwritten { words[id]?.recall = states[id] }
+        let all = answered ? (try? context.fetch(FetchDescriptor<Word>())) ?? [] : []
+        // The days these words were on until now, before they leave them.
+        if answered {
+            ReviewHistory.notePastDays(of: all, in: context, goal: dailyGoal)
+            ReviewHistory.noteRestDays(of: all, in: context)
+        }
+        for id in unwritten {
+            // Deleted meanwhile, it has nowhere to keep it.
+            guard let word = words[id], word.isKept else { continue }
+            word.recall = states[id]
+        }
         unwritten.removeAll()
         // The day as it stands now, kept for the calendar: each word keeps only its latest review.
-        if answered { ReviewHistory.noteToday(in: context, goal: dailyGoal) }
+        if answered { ReviewHistory.noteToday(of: all, in: context, goal: dailyGoal) }
         if context.hasChanges { try? context.save() }
-        if answered { measureStreak() }
+        if answered { measureStreak(of: all) }
     }
 
     /// The days in a row so far, from every word and the days noted.
-    private func measureStreak() {
-        let all = (try? context.fetch(FetchDescriptor<Word>())) ?? []
+    private func measureStreak(of words: [Word]? = nil) {
+        let all = words ?? (try? context.fetch(FetchDescriptor<Word>())) ?? []
         let records = (try? context.fetch(FetchDescriptor<ReviewDay>())) ?? []
         let current = ReviewHistory.streak(in: ReviewHistory.days(words: all, records: records, goal: dailyGoal)).current
         if current != streak { withAnimation(.smooth) { streak = current } }

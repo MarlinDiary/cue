@@ -12,7 +12,7 @@
 		<true/>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Cue listens when you tap the microphone, so you can say a word or a question instead of typing it. What you say is written down by OpenAI.</string>
+	<string>Cue listens when you tap the microphone or hold Add a Word, so you can say a word or a question instead of typing it. What you say is written down by OpenAI.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
