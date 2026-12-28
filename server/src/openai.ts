@@ -1,4 +1,5 @@
 import type { Env } from './env';
+import type { Estimate } from './ledger';
 import { mock } from './mock';
 
 /** The models the app uses, as it uses them with the user's own key. */
@@ -11,7 +12,7 @@ export const MODELS = {
   note: 'gpt-6-luna',
   split: 'gpt-6-luna',
   picture: 'gpt-image-2.5-sunburst',
-  speech: 'gpt-4o-mini-tts',
+  speech: 'gpt-audio-1.5',
   transcribe: 'gpt-transcribe',
 } as const;
 export const VOICE = 'marin';
@@ -43,22 +44,33 @@ export function textCost(model: string, usage: Usage | undefined): number {
     + (usage?.output_tokens ?? 0) * price.output);
 }
 
+/**
+ * About how many tokens a text comes to, rather too many than too few: a token is some four letters of English, and
+ * hardly more than one character of Chinese. Measured on a whole wall's words, it comes out a fifth above.
+ */
+export function tokens(text: string): number {
+  let plain = 0;
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if (code === 32 || (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) plain++;
+  }
+  return Math.ceil(plain / 3 + text.length - plain);
+}
+
+/** What asking for a text may cost, `sent` tokens of it answered with `usual`, and at the very most with `most`. */
+export function textEstimate(model: string, sent: number, usual: number, most: number): Estimate {
+  const cost = (output: number) => textCost(model, { input_tokens: sent, output_tokens: output });
+  return { needs: cost(usual), most: cost(most), least: cost(0) };
+}
+
 /** What a picture cost us, in micro-dollars. */
 export function imageCost(usage: Usage | undefined): number {
   const text = usage?.input_tokens_details?.text_tokens ?? usage?.input_tokens ?? 0;
   return Math.ceil(text * IMAGE_PRICES.text + (usage?.output_tokens ?? 0) * IMAGE_PRICES.output);
 }
 
-/** A medium picture, for one the safety system turned down after drawing it (its usage isn't given then). */
-export const REFUSED_PICTURE_COST = 15_200;
-
-/**
- * What reading `text` aloud cost us, in micro-dollars: the speech endpoint answers with the audio alone, so it is
- * worked out from the text, at about 15 characters a second of audio ($0.015 a minute) and its own tokens.
- */
-export function speechCost(text: string): number {
-  return Math.ceil((text.length / 15) * 250 + (text.length / 4) * 0.6);
-}
+/** A medium picture: for one the safety system turned down after drawing it, whose usage isn't given. */
+export const PICTURE_COST = 15_200;
 
 /**
  * What writing out `seconds` of speech cost us, in micro-dollars: gpt-transcribe is billed by the minute of audio,
@@ -66,6 +78,37 @@ export function speechCost(text: string): number {
  */
 export function transcribeCost(seconds: number): number {
   return Math.ceil(seconds * 75);
+}
+
+/**
+ * What the app is told when OpenAI refuses. What is wrong with the thing asked, a picture its safety system turned down
+ * above all, goes on as OpenAI said it. The rest is between OpenAI and Cue: asked too often, out of credit, over the
+ * month's limit. Its words for that name Cue's own account and talk of its bills, so the app hears only that AI can't be
+ * had just now, and the server's log which it was.
+ */
+export function refusal(status: number, answer: string): { status: number; body: string } {
+  if (status < 500 && ![401, 403, 429].includes(status)) return { status, body: answer };
+  let code: unknown;
+  try {
+    code = JSON.parse(answer)?.error?.code;
+  } catch {
+    // Not even an error of its own, as from something in between.
+  }
+  return { status: 503, body: JSON.stringify({ error: ours(status >= 500 ? 'server_error' : code) }) };
+}
+
+/** The same for a failure in the middle of an answer, an event of its stream. */
+export function failure(event: any): object {
+  const code = String(event.response?.error?.code ?? event.code ?? '');
+  if (!/server|overload|limit|quota|credit|billing|key|slow_down/.test(code)) return event;
+  return { type: 'response.failed', response: { status: 'failed', error: ours(code) } };
+}
+
+function ours(code: unknown): { code: string; message: string } {
+  console.error(`OpenAI refused: ${code}`);
+  return /server_error|overloaded|rate_limit_exceeded|slow_down/.test(String(code))
+    ? { code: 'server_error', message: 'AI is busy. Try again in a moment.' }
+    : { code: 'server_error', message: 'AI isn’t available right now. No points were taken. Try again later.' };
 }
 
 /** Asks OpenAI (or, in local development, `mock`) at `path` under /v1. */

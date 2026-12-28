@@ -1,138 +1,152 @@
-// Checks App Store signature verification and the purchase and refund routes against `wrangler dev` on :8787:
-//   npx esbuild test/purchase.test.ts --bundle --platform=node --format=esm --outfile=.wrangler/purchase.test.mjs && node .wrangler/purchase.test.mjs
-import 'reflect-metadata';
-import * as x509 from '@peculiar/x509';
+// What the App Store signs, and what it gives: packs, refunds, free points, and what may be given away in a day.
 import { verifySigned } from '../src/apple';
-import { sha256Hex } from '../src/env';
+import { Account, bought, certificates, check, finish, installed, often, POINT, rows, run, sign } from './helpers';
 
-const base = 'http://127.0.0.1:8787';
-const P256 = { name: 'ECDSA', namedCurve: 'P-256' } as const;
-const P384 = { name: 'ECDSA', namedCurve: 'P-384' } as const;
-let failures = 0;
-const check = (ok: boolean, what: string) => {
-  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
-  if (!ok) failures++;
-};
+const root = certificates.rootHash;
+const buy = async (account: Account, transaction: object, by: 'appStore' | 'xcode' = 'appStore') =>
+  account.post('/v1/purchase', { transaction: await sign(transaction, by) });
+const claim = async (account: Account, install: object, path = '/v1/free-points') =>
+  account.post(path, { appTransaction: await sign(install) });
+const notify = async (type: string, transaction: object) => new Account().post('/v1/apple/notifications', {
+  signedPayload: await sign({ notificationType: type, signedDate: Date.now(), data: { environment: 'Production',
+    bundleId: 'com.chenye.cue', signedTransactionInfo: await sign(transaction) } }) });
 
-const b64url = (data: ArrayBuffer | Uint8Array | string) => {
-  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data);
-  return Buffer.from(bytes).toString('base64url');
-};
-const der64 = (cert: x509.X509Certificate) => Buffer.from(cert.rawData).toString('base64');
-
-async function sign(payload: object, chain: x509.X509Certificate[], key: CryptoKey): Promise<string> {
-  const head = b64url(JSON.stringify({ alg: 'ES256', x5c: chain.map(der64) }));
-  const body = b64url(JSON.stringify(payload));
-  const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(`${head}.${body}`));
-  return `${head}.${body}.${b64url(signature)}`;
+// Signatures.
+{
+  const pack = bought(new Account(), 20);
+  const refusal = (jws: string, root?: string) => verifySigned(jws, { allowXcode: false, root }).then(() => 'taken', (error) => error.message);
+  check((await verifySigned(await sign(pack), { allowXcode: false, root })).transactionId === pack.transactionId, 'a chain up to the root verifies');
+  check(/Not signed by Apple/.test(await refusal(await sign(pack))), 'another root than Apple’s is refused');
+  check(/signature/.test(await refusal(await sign(pack, 'forged'), root)), 'a forged signature is refused');
+  check(/App Store/.test(await refusal(await sign(pack, 'plain'), root)), 'a leaf without Apple’s mark is refused');
+  check(/outside local/.test(await refusal(await sign({ ...pack, environment: 'Xcode' }, 'xcode'), root)), 'Xcode’s is refused outside local development');
+  const garbled = `${Buffer.from('{"alg":"ES256","x5c":["AAAA"]}').toString('base64url')}.${Buffer.from('{}').toString('base64url')}.AAAA`;
+  check(/Unreadable/.test(await refusal(garbled, root)), 'certificates that aren’t any are refused');
+  check((await new Account().post('/v1/apple/notifications', { signedPayload: garbled })).status === 400, 'and at the server');
 }
 
-async function certificate(subject: string, keys: CryptoKeyPair, issuer: { name: string; keys: CryptoKeyPair },
-  algorithm: object, extensions: x509.Extension[] = []) {
-  return x509.X509CertificateGenerator.create({
-    serialNumber: String(Math.floor(Math.random() * 1e9)),
-    subject, issuer: issuer.name, notBefore: new Date(Date.now() - 86_400_000), notAfter: new Date(Date.now() + 86_400_000),
-    publicKey: keys.publicKey, signingKey: issuer.keys.privateKey, signingAlgorithm: algorithm, extensions,
-  });
+// A pack.
+{
+  const buyer = new Account();
+  const pack = bought(buyer, 48);
+  const first = await buy(buyer, pack);
+  check(first.status === 200 && first.body.points === 48 && first.body.credited === 48, 'a pack gives its points, to an account opened for it', first.body);
+  const again = await buy(buyer, pack);
+  check(again.body.points === 48 && again.body.credited === 48, 'sent again, it gives nothing more', again.body);
+  const other = await buy(new Account(), pack);
+  check(other.status === 400 && other.code === 'bad_transaction', 'another account can’t claim it');
+  check((await buy(buyer, { ...bought(buyer, 48), bundleId: 'com.example.other' })).status === 400, 'another app’s is refused');
+  check((await buy(buyer, { ...bought(buyer, 48), productId: 'com.chenye.cue.points.9999' })).status === 400, 'an unknown product is refused');
+  check((await buy(buyer, { ...bought(buyer, 48), revocationDate: Date.now() })).status === 400, 'a refunded one is refused');
+
+  const deleted = new Account();
+  await deleted.send('DELETE', '/v1/account');
+  const next = new Account();
+  const waiting = bought(deleted, 20);
+  check((await buy(next, waiting)).body.points === 20 && (await buy(new Account(), waiting)).body.credited === 0,
+    'one bought for an account deleted before it came goes to the next, once');
+  check((await buy(next, { ...bought(next, 20), appAccountToken: undefined })).status === 400, 'one bought for no account is refused');
+
+  const at = bought(buyer, 120);
+  const jws = await sign(at);
+  const answers = await Promise.all(Array.from({ length: 20 }, () => buyer.post('/v1/purchase', { transaction: jws })));
+  check(answers.every((answer) => answer.status === 200) && await buyer.points() === 168, 'sent twenty times at once, it is credited once', await buyer.points());
+  for (let n = 0; n < 5; n++) await buy(buyer, bought(buyer, 240));
+  check(await buyer.points() === 1_368, 'packs that are paid for have no limit', await buyer.points());
 }
 
-const account = (id: string, secret: string) => ({ Authorization: `Bearer ${id}.${secret.repeat(43)}`, 'Content-Type': 'application/json' });
-const post = (path: string, headers: object, body: object) =>
-  fetch(base + path, { method: 'POST', headers: headers as any, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() as any }));
+// Refunds.
+{
+  const buyer = new Account();
+  const pack = bought(buyer, 20);
+  await buy(buyer, pack);
+  check((await notify('REFUND', pack)).status === 200 && await buyer.points() === 0, 'a refund takes a pack’s points back', await buyer.points());
+  await notify('REFUND', pack);
+  check(await buyer.points() === 0, 'told twice, it takes them once');
+  check((await buy(buyer, pack)).body.points === 0, 'the refunded pack sent again gives nothing');
+  const late = bought(buyer, 20);
+  await notify('REFUND', late);
+  const answer = await buy(buyer, late);
+  check(answer.status === 200 && answer.body.credited === 0 && await buyer.points() === 0, 'one refunded before the app sent it gives nothing', answer.body);
+  const spent = bought(buyer, 48);
+  await buy(buyer, spent);
+  await buyer.post('/v1/dev/grant', { points: -40 });
+  await notify('REFUND', spent);
+  check(await buyer.points() === -40, 'points already spent are owed', await buyer.points());
+}
 
-// An App Store-like chain: a P-384 root, an intermediate and a P-256 leaf carrying Apple's marks.
-const rootKeys = await crypto.subtle.generateKey(P384, true, ['sign', 'verify']) as CryptoKeyPair;
-const midKeys = await crypto.subtle.generateKey(P384, true, ['sign', 'verify']) as CryptoKeyPair;
-const leafKeys = await crypto.subtle.generateKey(P256, true, ['sign', 'verify']) as CryptoKeyPair;
-const sha384 = { name: 'ECDSA', hash: 'SHA-384' };
-const root = await certificate('CN=Test Root', rootKeys, { name: 'CN=Test Root', keys: rootKeys }, sha384);
-const mid = await certificate('CN=Test Intermediate', midKeys, { name: 'CN=Test Root', keys: rootKeys }, sha384,
-  [new x509.Extension('1.2.840.113635.100.6.2.1', false, new Uint8Array([5, 0]))]);
-const leaf = await certificate('CN=Test Leaf', leafKeys, { name: 'CN=Test Intermediate', keys: midKeys }, sha384,
-  [new x509.Extension('1.2.840.113635.100.6.11.1', false, new Uint8Array([5, 0]))]);
-const rootHash = await sha256Hex(new Uint8Array(root.rawData));
-const sandbox = { transactionId: '2000000002', productId: 'com.chenye.cue.points.20', bundleId: 'com.chenye.cue',
-  appAccountToken: 'b4444444-4444-4444-8444-444444444444', environment: 'Sandbox', type: 'Consumable', signedDate: Date.now() };
-const signed = await sign(sandbox, [leaf, mid, root], leafKeys.privateKey);
+// Free points.
+{
+  const account = new Account();
+  const install = installed();
+  const first = await claim(account, install);
+  check(first.status === 200 && first.body.credited === 5 && first.body.points === 5, 'an App Store install gets 5 points', first.body);
+  check((await claim(account, install)).body.points === 5, 'asked again, it gives nothing more');
+  const second = await claim(new Account(), install);
+  check(second.status === 200 && second.body.credited === 0 && second.body.points === 0, 'another account with the same install gets none', second.body);
+  await Promise.all(Array.from({ length: 10 }, async () => claim(new Account(), { ...install, appTransactionId: '77' })));
+  check(rows(`SELECT coalesce(sum(balance), 0) AS sum FROM accounts WHERE id IN (SELECT account FROM purchases WHERE transaction_id = 'install-77')`)[0].sum === 5 * POINT,
+    'ten accounts at once with one install get it once');
+  check((await claim(account, { ...installed(), bundleId: 'com.example.other' })).code === 'bad_install', 'another app’s install is refused');
+  check((await account.post('/v1/free-points', { appTransaction: await sign(installed(), 'forged') })).code === 'bad_install', 'a forged one is refused');
 
-check((await verifySigned(signed, { allowXcode: false, root: rootHash })).transactionId === '2000000002', 'a chain up to the root verifies');
-check(await verifySigned(signed, { allowXcode: false }).then(() => false, (e) => /Not signed by Apple/.test(e.message)), 'another root is refused');
-const otherKeys = await crypto.subtle.generateKey(P256, true, ['sign', 'verify']) as CryptoKeyPair;
-const forged = await sign(sandbox, [leaf, mid, root], otherKeys.privateKey);
-check(await verifySigned(forged, { allowXcode: false, root: rootHash }).then(() => false, (e) => /signature/.test(e.message)), 'a forged signature is refused');
-const unmarkedLeaf = await certificate('CN=Plain Leaf', leafKeys, { name: 'CN=Test Intermediate', keys: midKeys }, sha384);
-const unmarked = await sign(sandbox, [unmarkedLeaf, mid, root], leafKeys.privateKey);
-check(await verifySigned(unmarked, { allowXcode: false, root: rootHash }).then(() => false, (e) => /App Store/.test(e.message)), 'a leaf without Apple’s mark is refused');
+  const tester = new Account();
+  const answer = await claim(tester, installed({ receiptType: 'Sandbox' }), '/v1/test-points');
+  check(answer.body.credited === 50 && answer.body.points === 50 && answer.body.testPoints.left === 0 && answer.body.testPoints.limit === 50,
+    'an install TestFlight made gets 50, as the versions there ask for them', answer.body);
+  check((await new Account().send('GET', '/v1/account')).body.testPoints.left === 50, 'and a new account hears it can have them');
 
-// Xcode's StoreKit testing signs with a certificate of its own, accepted by the local server.
-const xcodeKeys = await crypto.subtle.generateKey(P256, true, ['sign', 'verify']) as CryptoKeyPair;
-const xcodeCert = await certificate('CN=StoreKit Testing in Xcode', xcodeKeys, { name: 'CN=StoreKit Testing in Xcode', keys: xcodeKeys }, { name: 'ECDSA', hash: 'SHA-256' });
-const buyer = account('b4444444-4444-4444-8444-444444444444', 'd');
-const xcodeTransaction = { ...sandbox, transactionId: '9000000002', environment: 'Xcode' };
-const jws = await sign(xcodeTransaction, [xcodeCert], xcodeKeys.privateKey);
-const first = await post('/v1/purchase', buyer, { transaction: jws });
-check(first.status === 200 && first.body.points === 20, `a purchase gives 20 points (${JSON.stringify(first.body)})`);
-const again = await post('/v1/purchase', buyer, { transaction: jws });
-check(again.status === 200 && again.body.points === 20, 'the same purchase sent again gives nothing more');
-const thief = await post('/v1/purchase', account('b5555555-5555-4555-8555-555555555555', 'e'), { transaction: jws });
-check(thief.status === 400 && thief.body.error.code === 'bad_transaction', 'another account can’t claim it');
-const sandboxAtServer = await post('/v1/purchase', buyer, { transaction: signed });
-check(sandboxAtServer.status === 400 && /Not signed by Apple/.test(sandboxAtServer.body.error.message), 'a transaction not from Apple is refused');
+  const given = rows(`SELECT count(*) AS n FROM purchases WHERE product = 'free'`)[0].n;
+  const answers = await often(210 - given, () => claim(new Account(), installed()));
+  const taken = answers.filter((answer) => answer.status === 200).length;
+  check(taken === 200 - given, 'two hundred installs a day get them, however many ask at once', { taken, before: given });
+  const later = new Account();
+  const missed = installed();
+  const refused = await claim(later, missed);
+  check(refused.status === 429 && refused.code === 'given_out' && later.micros === undefined
+    && !rows('SELECT 1 FROM purchases WHERE transaction_id = ?', `install-${missed.appTransactionId}`).length, 'the next is told tomorrow, and nothing is noted', refused.body);
+  run(`UPDATE purchases SET created_at = created_at - 86400000 WHERE product = 'free'`);
+  check((await claim(later, missed)).body.credited === 5, 'and gets them then');
+}
 
-// A refund takes the points back.
-const notification = await sign({ notificationType: 'REFUND', data: { environment: 'Xcode', bundleId: 'com.chenye.cue',
-  signedTransactionInfo: jws }, signedDate: Date.now() }, [xcodeCert], xcodeKeys.privateKey);
-const refunded = await post('/v1/apple/notifications', {}, { signedPayload: notification });
-check(refunded.status === 200, 'the refund notification is taken');
-const after = await fetch(`${base}/v1/account`, { headers: buyer as any }).then((r) => r.json() as any);
-check(after.points === 0, `the refunded points are gone (${after.points})`);
-const twice = await post('/v1/apple/notifications', {}, { signedPayload: notification });
-const still = await fetch(`${base}/v1/account`, { headers: buyer as any }).then((r) => r.json() as any);
-check(twice.status === 200 && still.points === 0, 'a refund told twice takes them once');
+// Packs that cost nothing: TestFlight's and App Review's.
+{
+  const reviewer = new Account();
+  const install = { environment: 'Sandbox', appTransactionId: '88' };
+  for (const pack of [20, 48, 120, 240]) await buy(reviewer, bought(reviewer, pack, install));
+  check(await reviewer.points() === 428, 'a reviewer who takes all four packs has all their points', await reviewer.points());
+  check((await buy(reviewer, bought(reviewer, 48, install))).body.credited === 48, 'and one of them again');
+  const more = bought(reviewer, 120, install);
+  const refused = await buy(reviewer, more);
+  check(refused.status === 429 && refused.code === 'given_out' && await reviewer.points() === 476, 'more than that has to wait', refused.body);
+  const other = new Account();
+  check((await buy(other, bought(other, 48, install))).status === 429, 'for another account of the same download too');
+  const tester = new Account();
+  check((await buy(tester, bought(tester, 240, { environment: 'Sandbox' }))).body.credited === 240, 'someone else has their own');
+  const third = new Account();
+  check((await buy(third, bought(third, 240, { environment: 'Sandbox' }))).body.credited === 240, 'and a third');
+  const fourth = new Account();
+  check((await buy(fourth, bought(fourth, 48, { environment: 'Sandbox' }))).status === 429, 'until a thousand points are gone for the day');
+  check((await buy(fourth, bought(fourth, 48))).body.credited === 48, 'a pack that is paid for comes at once all the same');
+  run(`UPDATE purchases SET created_at = created_at - 86400000 WHERE environment = 'Sandbox'`);
+  check((await buy(reviewer, more)).body.credited === 120, 'the next day the pack that waited comes', await reviewer.points());
+  check((await buy(reviewer, bought(reviewer, 240, install))).body.credited === 240, 'and a second review sees a pack arrive');
+  run(`UPDATE purchases SET created_at = created_at - 86400000 WHERE environment = 'Sandbox'`);
+  const xcode = new Account();
+  const testing = await buy(xcode, bought(xcode, 20, { environment: 'Xcode', appTransactionId: '0' }), 'xcode');
+  check(testing.body.credited === 20 && rows('SELECT install FROM purchases WHERE account = ?', xcode.id)[0].install === null, 'Xcode’s give theirs too', testing.body);
+}
 
-// A purchase that cost nothing (TestFlight's, Xcode's) gives no more than the account's test points left: 50.
-const tester = account('b6666666-6666-4666-8666-666666666666', 'f');
-const free = (n: number, product: string) => sign({ ...xcodeTransaction, transactionId: `900000010${n}`, productId: product,
-  appAccountToken: 'b6666666-6666-4666-8666-666666666666' }, [xcodeCert], xcodeKeys.privateKey);
-const twenty = await post('/v1/purchase', tester, { transaction: await free(1, 'com.chenye.cue.points.20') });
-check(twenty.body.credited === 20 && twenty.body.points === 20, `a first free pack gives all its points (${JSON.stringify(twenty.body)})`);
-const fortyEight = await free(2, 'com.chenye.cue.points.48');
-const capped = await post('/v1/purchase', tester, { transaction: fortyEight });
-check(capped.body.credited === 30 && capped.body.points === 50, `the next gives only what is left of 50 (${JSON.stringify(capped.body)})`);
-const none = await post('/v1/purchase', tester, { transaction: await free(3, 'com.chenye.cue.points.240') });
-check(none.status === 200 && none.body.credited === 0 && none.body.points === 50, `then none (${JSON.stringify(none.body)})`);
-const resent = await post('/v1/purchase', tester, { transaction: fortyEight });
-check(resent.body.credited === 30 && resent.body.points === 50, `sent again, it tells what it gave and gives nothing more (${JSON.stringify(resent.body)})`);
-const used = await fetch(`${base}/v1/account`, { headers: tester as any }).then((r) => r.json() as any);
-check(used.testPoints?.limit === 50 && used.testPoints?.left === 0, `the account tells its test points are used (${JSON.stringify(used)})`);
-const refund = await sign({ notificationType: 'REFUND', data: { environment: 'Xcode', bundleId: 'com.chenye.cue',
-  signedTransactionInfo: fortyEight }, signedDate: Date.now() }, [xcodeCert], xcodeKeys.privateKey);
-await post('/v1/apple/notifications', {}, { signedPayload: refund });
-const back = await fetch(`${base}/v1/account`, { headers: tester as any }).then((r) => r.json() as any);
-check(back.points === 20 && back.testPoints?.left === 30, `a refund takes back what it gave, and its test points are free again (${JSON.stringify(back)})`);
-const fresh = await fetch(`${base}/v1/account`, { headers: account('b7777777-7777-4777-8777-777777777777', 'g') as any }).then((r) => r.json() as any);
-check(fresh.points === 0 && fresh.testPoints?.left === 50, `a new account has all 50 (${JSON.stringify(fresh)})`);
+// What was there before the migrations.
+{
+  const old = { Authorization: `Bearer a0000000-0000-4000-8000-000000000000.${'z'.repeat(43)}`, 'Content-Type': 'application/json' };
+  const account = Object.assign(new Account(), { id: 'a0000000-0000-4000-8000-000000000000', headers: old });
+  const before = await account.send('GET', '/v1/account');
+  check(before.body.points === 20 && before.body.testPoints.left === 0, 'an account from before keeps its points', before.body);
+  const again = await claim(account, installed({ receiptType: 'Sandbox', appTransactionId: '1' }));
+  check(again.body.credited === 50 && again.body.points === 20, 'and isn’t given its test points twice', again.body);
+  const wrong = Object.assign(new Account(), { headers: { ...old, Authorization: old.Authorization.replace(/z$/, 'y') } });
+  check((await wrong.send('GET', '/v1/account')).status === 401, 'another secret doesn’t open it');
+}
 
-// An install TestFlight made gets the account its test points, once per App Store account, with nothing bought.
-const installed = (fields: object) => sign({ receiptType: 'Xcode', bundleId: 'com.chenye.cue', appTransactionId: '705000000001',
-  signedDate: Date.now(), ...fields }, [xcodeCert], xcodeKeys.privateKey);
-const tester2 = account('b8888888-8888-4888-8888-888888888888', 'h');
-const install = await installed({});
-const given = await post('/v1/test-points', tester2, { appTransaction: install });
-check(given.status === 200 && given.body.credited === 50 && given.body.points === 50 && given.body.testPoints.left === 0,
-  `a TestFlight install gets its 50 points (${JSON.stringify(given.body)})`);
-const givenAgain = await post('/v1/test-points', tester2, { appTransaction: install });
-check(givenAgain.body.credited === 50 && givenAgain.body.points === 50, `asked again, it gives nothing more (${JSON.stringify(givenAgain.body)})`);
-const otherAccount = await post('/v1/test-points', account('b9999999-9999-4999-8999-999999999999', 'i'), { appTransaction: install });
-check(otherAccount.status === 200 && otherAccount.body.credited === 0 && otherAccount.body.points === 0,
-  `the same App Store account's install gives a second Cue account nothing (${JSON.stringify(otherAccount.body)})`);
-const afterGift = await post('/v1/purchase', tester2, { transaction: await sign({ ...xcodeTransaction, transactionId: '9000000201',
-  appAccountToken: 'b8888888-8888-4888-8888-888888888888' }, [xcodeCert], xcodeKeys.privateKey) });
-check(afterGift.body.credited === 0 && afterGift.body.points === 50, `then a free purchase gives nothing (${JSON.stringify(afterGift.body)})`);
-const otherApp = await post('/v1/test-points', tester2, { appTransaction: await installed({ bundleId: 'com.example.other', appTransactionId: '705000000002' }) });
-check(otherApp.status === 400 && otherApp.body.error.code === 'bad_install', 'another app’s install is refused');
-const appStore = await post('/v1/test-points', tester2, { appTransaction: await installed({ receiptType: 'Production', appTransactionId: '705000000003' }) });
-check(appStore.status === 400 && appStore.body.error.code === 'bad_install', 'an App Store install not signed by Apple is refused');
-
-console.log(failures ? `${failures} failed` : 'all passed');
-process.exit(failures ? 1 : 0);
+finish();

@@ -2,7 +2,13 @@
 name = "cue-api"
 main = "src/index.ts"
 compatibility_date = "2026-09-01"
-compatibility_flags = ["nodejs_compat"]
+# The second tells when the app has gone, as when an answer is stopped (sse.ts).
+compatibility_flags = ["nodejs_compat", "enable_request_signal"]
+# Where the app asks (`CueServer.production`): an address of our own, so that the server can be moved without a new
+# version of the app. The one Cloudflare gave it stays, for the versions in TestFlight before 2026-12-25 and for the App
+# Store's notifications.
+routes = [{ pattern = "cue-api.chenyeni.com", custom_domain = true }]
+workers_dev = true
 
 # The prompts are the app's own files (Cue/Resources/Prompts), so both ask in the same words.
 [[rules]]
@@ -19,6 +25,36 @@ database_id = "558fcfec-13ac-43fe-b234-74bab707abb7"
 [[r2_buckets]]
 binding = "LIBRARY"
 bucket_name = "cue-library"
+
+# How often one sender may ask, by the minute (index.ts). Cloudflare counts roughly, and in each of its places apart:
+# enough to keep one from using up everyone's share.
+[[ratelimits]]
+# Everything from one address, whichever account it is for. Many people can share one.
+name = "ADDRESS_LIMIT"
+namespace_id = "1001"
+simple = { limit = 1200, period = 60 }
+
+[[ratelimits]]
+# What one account asks AI for: thirty words added at once are some sixty.
+name = "ACCOUNT_LIMIT"
+namespace_id = "1002"
+simple = { limit = 240, period = 60 }
+
+[[ratelimits]]
+# What it asks for next to nothing: two questions at every pause in typing, and, as the app starts, the voices of all the
+# wall's words the phone hasn't got.
+name = "SMALL_LIMIT"
+namespace_id = "1003"
+simple = { limit = 600, period = 60 }
+
+[[ratelimits]]
+name = "REPORT_LIMIT"
+namespace_id = "1004"
+simple = { limit = 5, period = 60 }
+
+# Settles requests that were never settled, and drops old reports.
+[triggers]
+crons = ["*/15 * * * *"]
 
 [vars]
 BUNDLE_ID = "com.chenye.cue"

@@ -15,20 +15,24 @@ function decodeText(part: string): string {
 }
 
 /**
- * The payload of something the App Store signed (a transaction, a notification, an app's install), once its signature
- * is checked: the
- * certificates it carries must chain up to Apple's root, and its leaf must have signed it. StoreKit testing in Xcode
- * signs with a certificate of its own, accepted only when `allowXcode` (local development).
+ * The payload of something the App Store signed (a transaction, a notification, an app's install), once its signature is
+ * checked: the certificates it carries must chain up to Apple's root, and its leaf must have signed it. StoreKit testing
+ * in Xcode signs with a certificate of its own, accepted only when `allowXcode` (local development).
  */
 export async function verifySigned(jws: string, options: { allowXcode: boolean; root?: string }): Promise<any> {
   const [header64, payload64, signature64] = jws.split('.');
   if (!header64 || !payload64 || !signature64) throw new SignatureError('Not a signed payload.');
   const header = JSON.parse(decodeText(header64));
   const payload = JSON.parse(decodeText(payload64));
-  if (header.alg !== 'ES256' || !Array.isArray(header.x5c) || header.x5c.length === 0) {
+  if (header?.alg !== 'ES256' || !Array.isArray(header.x5c) || header.x5c.length === 0 || !payload) {
     throw new SignatureError('Unexpected signature format.');
   }
-  const chain = (header.x5c as string[]).map((der) => new X509Certificate(base64ToBytes(der)));
+  let chain: X509Certificate[];
+  try {
+    chain = (header.x5c as string[]).map((der) => new X509Certificate(base64ToBytes(der)));
+  } catch {
+    throw new SignatureError('Unreadable certificates.');
+  }
   // A transaction and a notification say where they were made as `environment`, an app's install as `receiptType`.
   const xcode = [payload.environment, payload.data?.environment, payload.receiptType]
     .some((place) => place === 'Xcode' || place === 'LocalTesting');
