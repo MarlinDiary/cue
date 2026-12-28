@@ -1,94 +1,22 @@
 {
-  "groups": [
-    {
-      "name": "Card 1",
-      "layers": [
-        {
-          "image-name": "card0.svg",
-          "name": "Card 1",
-          "fill": {
-            "linear-gradient": [
-              "display-p3:1.00000,1.00000,1.00000,1.00000",
-              "display-p3:0.93725,0.94118,0.95686,1.00000"
-            ]
-          }
-        }
-      ],
-      "shadow": {
-        "kind": "layer-color",
-        "opacity": 0.5
-      },
-      "specular": true,
-      "translucency": {
-        "enabled": true,
-        "value": 0.7
-      },
-      "blur-material": 0.15
-    },
-    {
-      "name": "Card 2",
-      "layers": [
-        {
-          "image-name": "card1.svg",
-          "name": "Card 2",
-          "fill": {
-            "linear-gradient": [
-              "display-p3:0.79608,0.81961,0.85882,1.00000",
-              "display-p3:0.73333,0.76078,0.81569,1.00000"
-            ]
-          }
-        }
-      ],
-      "shadow": {
-        "kind": "layer-color",
-        "opacity": 0.35
-      },
-      "specular": true,
-      "translucency": {
-        "enabled": true,
-        "value": 0.7
-      },
-      "blur-material": 0.15
-    },
-    {
-      "name": "Card 3",
-      "layers": [
-        {
-          "image-name": "card2.svg",
-          "name": "Card 3",
-          "fill": {
-            "linear-gradient": [
-              "display-p3:0.60784,0.64706,0.72941,1.00000",
-              "display-p3:0.52941,0.58039,0.67451,1.00000"
-            ]
-          }
-        }
-      ],
-      "shadow": {
-        "kind": "layer-color",
-        "opacity": 0.35
-      },
-      "specular": true,
-      "translucency": {
-        "enabled": true,
-        "value": 0.7
-      },
-      "blur-material": 0.15
-    }
-  ],
-  "supported-platforms": {
-    "circles": [
-      "watchOS"
-    ],
-    "squares": "shared"
-  },
+  "color-space-for-untagged-svg-colors": "display-p3",
   "fill-specializations": [
     {
       "value": {
         "linear-gradient": [
           "display-p3:0.43137,0.50196,0.63922,1.00000",
           "display-p3:0.16471,0.21176,0.32157,1.00000"
-        ]
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
       }
     },
     {
@@ -97,8 +25,102 @@
         "linear-gradient": [
           "display-p3:0.19216,0.22745,0.28627,1.00000",
           "display-p3:0.08235,0.10588,0.16078,1.00000"
-        ]
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
       }
     }
-  ]
+  ],
+  "groups": [
+    {
+      "name": "Second",
+      "layers": [
+        {
+          "image-name": "Second.svg",
+          "name": "Second",
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "display-p3:0.86504,0.91165,0.99972,1.00000",
+                  "display-p3:0.84650,0.91887,1.00000,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.5,
+                    "y": 0
+                  },
+                  "stop": {
+                    "x": 0.5,
+                    "y": 1
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "display-p3:0.81873,0.81873,0.81873,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "translucency": {
+        "enabled": true,
+        "value": 0.57
+      },
+      "blur-material": 0.12
+    },
+    {
+      "name": "First",
+      "layers": [
+        {
+          "image-name": "First.svg",
+          "name": "First",
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "display-p3:1.00000,1.00000,1.00000,1.00000",
+                  "display-p3:0.95515,0.96111,0.97225,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.5,
+                    "y": 0
+                  },
+                  "stop": {
+                    "x": 0.5,
+                    "y": 1
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "display-p3:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
 }
