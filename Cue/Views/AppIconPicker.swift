@@ -1,13 +1,17 @@
 import SwiftUI
 import UIKit
 
-/// The app icons Cue offers: the same quotation mark, its two marks lying over each other as glass, on muted grounds.
+/// The app icons Cue offers: the same quotation mark, its two marks lying over each other as glass. The first twelve are
+/// white on muted grounds; the last eight put their colours elsewhere (user, 2026-12-30: "有没有其他的这种搭配方式啊"): one
+/// colour and its paler glass on white, and a white mark under deep glass on a pale ground.
 /// Sage is the primary icon (`AppIcon`); the others are alternate icons named `AppIcon-<Name>`
 /// (`ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES`), each an Icon Composer document in `AppIcons/`, so the system draws
 /// their dark, clear and tinted looks. `AppIconPreview-<Name>` is a rendered picture of each, light and dark, for the
 /// picker: an app icon can't be loaded as an image. `tools/app_icons.py` draws them all.
 enum AppIconChoice: String, CaseIterable, Identifiable {
     case sage, ink, mist, indigo, heather, rose, clay, olive, teal, navy, graphite, moss
+    case coral, fern, plum, newsprint
+    case honey, petal, lavender, mint
 
     var id: Self { self }
 

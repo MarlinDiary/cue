@@ -63,6 +63,14 @@
 				AppIcons/AppIcon-Navy.icon,
 				AppIcons/AppIcon-Graphite.icon,
 				AppIcons/AppIcon-Moss.icon,
+				AppIcons/AppIcon-Coral.icon,
+				AppIcons/AppIcon-Fern.icon,
+				AppIcons/AppIcon-Plum.icon,
+				AppIcons/AppIcon-Newsprint.icon,
+				AppIcons/AppIcon-Honey.icon,
+				AppIcons/AppIcon-Petal.icon,
+				AppIcons/AppIcon-Lavender.icon,
+				AppIcons/AppIcon-Mint.icon,
 				CueApp.swift,
 				Services/KeepAlive.swift,
 				Services/KeyboardWarmup.swift,
@@ -509,7 +517,7 @@
 		1C000000000000000000000E /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-Ink AppIcon-Mist AppIcon-Indigo AppIcon-Heather AppIcon-Rose AppIcon-Clay AppIcon-Olive AppIcon-Teal AppIcon-Navy AppIcon-Graphite AppIcon-Moss";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-Ink AppIcon-Mist AppIcon-Indigo AppIcon-Heather AppIcon-Rose AppIcon-Clay AppIcon-Olive AppIcon-Teal AppIcon-Navy AppIcon-Graphite AppIcon-Moss AppIcon-Coral AppIcon-Fern AppIcon-Plum AppIcon-Newsprint AppIcon-Honey AppIcon-Petal AppIcon-Lavender AppIcon-Mint";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -548,7 +556,7 @@
 		1C000000000000000000000F /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-Ink AppIcon-Mist AppIcon-Indigo AppIcon-Heather AppIcon-Rose AppIcon-Clay AppIcon-Olive AppIcon-Teal AppIcon-Navy AppIcon-Graphite AppIcon-Moss";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-Ink AppIcon-Mist AppIcon-Indigo AppIcon-Heather AppIcon-Rose AppIcon-Clay AppIcon-Olive AppIcon-Teal AppIcon-Navy AppIcon-Graphite AppIcon-Moss AppIcon-Coral AppIcon-Fern AppIcon-Plum AppIcon-Newsprint AppIcon-Honey AppIcon-Petal AppIcon-Lavender AppIcon-Mint";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;

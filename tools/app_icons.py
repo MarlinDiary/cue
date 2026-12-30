@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Draws Cue's app icons: an opening quotation mark whose two marks lie over each other as glass, on twelve grounds.
+"""Draws Cue's app icons: an opening quotation mark whose two marks lie over each other as glass, in twenty colourings.
 
-    python3 tools/app_icons.py                      all twelve into the app, with the pictures of them its picker shows
+    python3 tools/app_icons.py                      all of them into the app, with the pictures its picker shows
     python3 tools/app_icons.py Quote.icon [Navy]    one, somewhere else, to look at
 
 Each is an Icon Composer document, so the system draws the glass and the dark, clear and tinted looks itself.
@@ -11,9 +11,13 @@ Quotation Marks No. 2 that the Inland Type Foundry of St. Louis sold in 1907, it
 round, and was then made shorter and fuller, so that the pair is a little wider than it is tall. A round
 ball, a back in one sweep, an arm that swells from a blunt round end, and between the first arm and the
 second back a slit that stays open even at 40 pixels.
-The first mark is solid white. The second lies on it as frosted glass with a breath of the ground's
-colour, so three things can be told apart: the white, the white seen through the glass, and the glass
-alone. No shadow is written, so Icon Composer's own applies.
+The first mark is solid. The second lies on it as frosted glass, so three things can be told apart: the
+first, the first seen through the glass, and the glass alone. No shadow is written, so Icon Composer's
+own applies.
+Twelve have a white first mark and glass with a breath of the ground's colour, on a muted ground
+(GROUNDS). Eight are coloured otherwise (PAIRS; user, 2026-12-30: "现在都是弄的同一种色系的变变颜色，有没有
+其他的这种搭配方式啊"): one colour and its paler glass on white, and a white mark under deep glass on a
+pale ground.
 
 Lengths are in ball radii, the ball's centre is 0,0 and y points down. Angles are in degrees,
 0 to the right. "Bend" is the change of direction along a line: the ball's own is 1.
@@ -78,6 +82,43 @@ GROUNDS = {                          # top and foot in Display P3, light look an
     'Moss':     (((0.33333, 0.43922, 0.37255), (0.1098, 0.16863, 0.14118)),
                  ((0.14902, 0.19608, 0.16863), (0.0549, 0.08627, 0.07059))),
 }
+
+MILK = (1., 0, 90), (.955, .004, 260)
+NIGHT = (.27, .008, 270), (.17, .008, 270)
+
+# Both marks must weigh the same at the foot, or the paler one looks the smaller and seems to end higher, though they are
+# one outline (user, 2026-12-30: "这两个引号的大小是一样的吗？我咋感觉一个大一个小呢？").
+PAIRS = {                            # top and foot in OKLCH: lightness, strength, hue
+    'Coral':     dict(ground=MILK, dark=NIGHT, clear=.34,
+                      first=((.68, .19, 30), (.62, .21, 27)), second=((.82, .10, 36), (.70, .155, 31)),
+                      second_dark=((.87, .08, 40), (.80, .12, 34))),
+    'Fern':      dict(ground=MILK, dark=NIGHT, clear=.34,
+                      first=((.60, .13, 155), (.48, .12, 158)), second=((.80, .10, 152), (.66, .13, 154)),
+                      first_dark=((.68, .14, 155), (.57, .13, 158)), second_dark=((.88, .08, 150), (.80, .11, 152))),
+    'Plum':      dict(ground=MILK, dark=NIGHT, clear=.34,
+                      first=((.48, .16, 325), (.38, .15, 325)), second=((.74, .115, 325), (.60, .15, 325)),
+                      first_dark=((.60, .18, 325), (.50, .18, 325)), second_dark=((.83, .09, 325), (.76, .13, 325))),
+    'Newsprint': dict(ground=MILK, dark=NIGHT, clear=.34,
+                      first=((.30, .006, 270), (.18, .006, 270)), second=((.72, .004, 270), (.56, .006, 270)),
+                      first_dark=((1., 0, 0), (.94, .004, 270)), second_dark=((.74, .004, 270), (.66, .006, 270))),
+    'Honey':     dict(ground=((.89, .125, 91), (.825, .145, 80)), dark=((.33, .05, 80), (.21, .04, 75)),
+                      clear=.50, clear_dark=.32,
+                      first=((1., .012, 95), (.985, .03, 92)), second=((.50, .115, 60), (.33, .085, 52)),
+                      second_dark=((.92, .12, 90), (.90, .15, 84))),
+    'Petal':     dict(ground=((.895, .06, 10), (.83, .093, 8)), dark=((.31, .06, 8), (.20, .05, 8)),
+                      clear=.54, clear_dark=.32,
+                      first=((1., 0, 0), (.985, .008, 10)), second=((.50, .18, 14), (.31, .14, 14)),
+                      second_dark=((.90, .07, 8), (.89, .09, 8))),
+    'Lavender':  dict(ground=((.875, .058, 298), (.80, .095, 295)), dark=((.30, .06, 295), (.19, .05, 293)),
+                      clear=.54, clear_dark=.32,
+                      first=((1., 0, 0), (.985, .008, 298)), second=((.48, .18, 289), (.28, .16, 286)),
+                      second_dark=((.88, .07, 298), (.87, .10, 296))),
+    'Mint':      dict(ground=((.915, .068, 165), (.845, .093, 168)), dark=((.31, .045, 170), (.20, .035, 170)),
+                      clear=.54, clear_dark=.32,
+                      first=((1., 0, 0), (.985, .008, 165)), second=((.50, .09, 170), (.31, .07, 172)),
+                      second_dark=((.92, .07, 165), (.91, .09, 167))),
+}
+CRISP = .05                          # how softly the first mark shows through these: its round end is seen whole
 
 
 # Lines, described by how their bend changes
@@ -309,30 +350,58 @@ def gradient(top, foot):
     return {'linear-gradient': [top, foot], 'orientation': {'start': {'x': .5, 'y': 0}, 'stop': {'x': .5, 'y': 1}}}
 
 
-def write(folder, line, ground='Sage'):
-    shutil.rmtree(folder, ignore_errors=True)
-    os.makedirs(folder + '/Assets')
-    light, dark = GROUNDS[ground]
+def colours(name):
+    """What each part of an icon is painted with, in the light look and, where it is another, the dark one."""
+    if name in PAIRS:
+        pair = PAIRS[name]
+
+        def painted(part):
+            return part and gradient(*[p3(*c) for c in part])
+
+        return dict({part: (painted(pair[part]), painted(pair.get(part + '_dark'))) for part in ('first', 'second')},
+                    ground=(painted(pair['ground']), painted(pair['dark'])),
+                    clear=(pair['clear'], pair.get('clear_dark')), frost=CRISP)
+    light, dark = GROUNDS[name]
     hue, strength = tone(light[0])
     tint = min(1.15, strength / tone(GROUNDS['Sage'][0][0])[1])  # grey glass on a grey ground, never loud
 
-    def group(name, outline, colours, single, clear, **frost):
+    def filled(ground):
+        return gradient(*['display-p3:%.5f,%.5f,%.5f,1.00000' % c for c in ground])
+
+    def breath(mark):
+        return gradient(*[p3(l, c * tint, hue) for l, c in mark]), None
+
+    return dict(ground=(filled(light), filled(dark)), first=breath(WHITE), second=breath(GLASS), clear=(CLEAR, None),
+                frost=FROST)
+
+
+def write(folder, line, name='Sage'):
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder + '/Assets')
+    paint = colours(name)
+
+    def looks(light, dark):
+        return [{'value': light}] + ([{'appearance': 'dark', 'value': dark}] if dark else [])
+
+    def glass(clear):
+        return {'enabled': clear > 0, 'value': clear}
+
+    def group(name, outline, fills, single, clear, clear_dark=None, **frost):
         with open(folder + '/Assets/%s.svg' % name, 'w') as f:
             f.write('<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">'
                     '<path d="%s" fill="#000"/></svg>\n' % path(outline))
-        fills = [{'value': gradient(*[p3(l, c * tint, hue) for l, c in colours])},
-                 {'appearance': 'tinted', 'value': {'solid': p3(single, 0, 0)}}]
+        fills = looks(*fills) + [{'appearance': 'tinted', 'value': {'solid': p3(single, 0, 0)}}]
+        through = ({'translucency-specializations': looks(glass(clear), glass(clear_dark))} if clear_dark
+                   else {'translucency': glass(clear)})
         return {'name': name, 'layers': [{'image-name': name + '.svg', 'name': name, 'fill-specializations': fills}],
-                'translucency': {'enabled': clear > 0, 'value': clear}, **frost}
-
-    def filled(colours):
-        return gradient(*['display-p3:%.5f,%.5f,%.5f,1.00000' % c for c in colours])
+                **through, **frost}
 
     first, second = placed(line)
     document = {'color-space-for-untagged-svg-colors': 'display-p3',
-                'fill-specializations': [{'value': filled(light)}, {'appearance': 'dark', 'value': filled(dark)}],
-                'groups': [group('Second', second, GLASS, SINGLE[1], CLEAR, **{'blur-material': FROST}),
-                           group('First', first, WHITE, SINGLE[0], 0)],
+                'fill-specializations': looks(*paint['ground']),
+                'groups': [group('Second', second, paint['second'], SINGLE[1], *paint['clear'],
+                                 **{'blur-material': paint['frost']}),
+                           group('First', first, paint['first'], SINGLE[0], 0)],
                 'supported-platforms': {'squares': 'shared'}}
     with open(folder + '/icon.json', 'w') as f:
         json.dump(document, f, indent=2)
@@ -352,11 +421,11 @@ def picture(icon, file, look):
 
 def write_all(line):
     """Every icon the app offers. Sage is the app's own, the others are the alternates of `AppIconChoice`."""
-    for ground in GROUNDS:
-        icon = APP + ('/AppIcon.icon' if ground == 'Sage' else '/AppIcons/AppIcon-%s.icon' % ground)
-        write(icon, line, ground)
+    for name in [*GROUNDS, *PAIRS]:
+        icon = APP + ('/AppIcon.icon' if name == 'Sage' else '/AppIcons/AppIcon-%s.icon' % name)
+        write(icon, line, name)
         for look, file in (('Default', 'light.png'), ('Dark', 'dark.png')):
-            picture(icon, APP + '/Assets.xcassets/AppIconPreview-%s.imageset/%s' % (ground, file), look)
+            picture(icon, APP + '/Assets.xcassets/AppIconPreview-%s.imageset/%s' % (name, file), look)
 
 
 if __name__ == '__main__':
