@@ -13,7 +13,9 @@ ball, a back in one sweep, an arm that swells from a blunt round end, and betwee
 second back a slit that stays open even at 40 pixels.
 The first mark is solid. The second lies on it as frosted glass, so three things can be told apart: the
 first, the first seen through the glass, and the glass alone. No shadow is written, so Icon Composer's
-own applies.
+own applies. The light along the edges is drawn inside them: left to itself the system draws it round the
+outside of every light mark, as a thin dark line. And the glass bends what lies behind it a little at its
+edge, which gives it thickness (user, 2027-01-01: "这个边框的…弧弧边儿是可以改的").
 Twelve have a white first mark and glass with a breath of the ground's colour, on a muted ground
 (GROUNDS). Eight are coloured otherwise (PAIRS; user, 2026-12-30: "现在都是弄的同一种色系的变变颜色，有没有
 其他的这种搭配方式啊"): one colour and its paler glass on white, and a white mark under deep glass on a
@@ -55,6 +57,7 @@ WHITE = [(1., 0), (.97, .004)]        # the first mark: lightness and strength o
 GLASS = [(.93, .032), (.935, .050)]   # the second, on Sage; both marks take the ground's hue
 SINGLE = 1., .86                      # their lightness where the system paints everything in one colour
 CLEAR, FROST = .57, .12               # how much shows through the second mark, and how softly
+BEND = dict(strength=.4, depth=.08)   # of what lies behind its edge; from a depth of .3 on it tears into blots
 
 GROUNDS = {                          # top and foot in Display P3, light look and dark
     'Sage':     (((0.49412, 0.58039, 0.51373), (0.2, 0.25882, 0.22745)),
@@ -394,13 +397,14 @@ def write(folder, line, name='Sage'):
         through = ({'translucency-specializations': looks(glass(clear), glass(clear_dark))} if clear_dark
                    else {'translucency': glass(clear)})
         return {'name': name, 'layers': [{'image-name': name + '.svg', 'name': name, 'fill-specializations': fills}],
-                **through, **frost}
+                'specular': 'inside', **through, **frost}
 
     first, second = placed(line)
     document = {'color-space-for-untagged-svg-colors': 'display-p3',
+                'features': ['refractivity'],
                 'fill-specializations': looks(*paint['ground']),
                 'groups': [group('Second', second, paint['second'], SINGLE[1], *paint['clear'],
-                                 **{'blur-material': paint['frost']}),
+                                 **{'blur-material': paint['frost'], 'refractivity': {'enabled': True, **BEND}}),
                            group('First', first, paint['first'], SINGLE[0], 0)],
                 'supported-platforms': {'squares': 'shared'}}
     with open(folder + '/icon.json', 'w') as f:

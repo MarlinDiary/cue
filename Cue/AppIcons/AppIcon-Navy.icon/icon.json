@@ -1,5 +1,8 @@
 {
   "color-space-for-untagged-svg-colors": "display-p3",
+  "features": [
+    "refractivity"
+  ],
   "fill-specializations": [
     {
       "value": {
@@ -74,11 +77,17 @@
           ]
         }
       ],
+      "specular": "inside",
       "translucency": {
         "enabled": true,
         "value": 0.57
       },
-      "blur-material": 0.12
+      "blur-material": 0.12,
+      "refractivity": {
+        "enabled": true,
+        "strength": 0.4,
+        "depth": 0.08
+      }
     },
     {
       "name": "First",
@@ -114,6 +123,7 @@
           ]
         }
       ],
+      "specular": "inside",
       "translucency": {
         "enabled": false,
         "value": 0
